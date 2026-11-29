@@ -42,26 +42,13 @@ class CheckCompleteService
 
         $requiredAmount = (float) $singleAppointment['required_amount'];
 
-        // Read regardless of the flag below, and kept at this raw value (never reassigned by it) — used
-        // only for usedBalanceApplied further down, which needs the same, un-adjusted inputs
-        // PaymentCompletionDispatcher::dispatch() itself uses for its own identical reporting purpose, not
-        // whatever $requiredAmount becomes after the flag-gated recalculation right below.
+        // Never reassigned — the one, true value everything below is ultimately compared against (see the
+        // full equation further down for why).
         $rawRequiredAmount = $requiredAmount;
         $paidAmount  = (float) ($singleAppointment['PaidAmount'] ?? 0);
         $usedBalance = abs((float) ($singleAppointment['used_balance'] ?? 0));
 
-        // ✅ Same shared calculator/flag as sendPaymentLinks/completeAppointment/
-        // checkPaymentStatus/PaymentCompletionDispatcher — this was the one
-        // place in the whole required_amount rework that still compared
-        // against the RAW DY365 value, causing a guaranteed amount_mismatch
-        // for any appointment where PaidAmount/used_balance actually
-        // reduced what's owed (the local required_amount had already been
-        // correctly recalculated by sendPaymentLinks(), but this method
-        // never applied the same formula to what it compares it against).
-        if (\App\Models\Setting::isActive('new_required_amount_calculation_active')) {
-            $requiredAmount = app(\App\Services\Payment\RequiredAmountCalculator::class)
-                ->calculate($requiredAmount, $paidAmount, $usedBalance);
-        }
+        $newCalculationActive = \App\Models\Setting::isActive('new_required_amount_calculation_active');
 
         /**
          * 🟢 Latest appointment
@@ -86,29 +73,36 @@ class CheckCompleteService
 
         $discount = (float) ($directAppointment->discount ?? 0);
 
-        // used_balance covers whatever discount+paid didn't — e.g. required_amount=30, discount=10,
-        // used_balance=30: only 20 is ever "used" here, not the full 30, matching exactly what
-        // PaymentCompletionDispatcher::dispatch() reports to DY365 as UsedBalance for this same appointment.
-        // $paid (the local 'paid' payments sum, added separately into $total below) must be included here
-        // too, alongside DY365's own PaidAmount — confirmed in production as a real, non-float-related 1-
-        // cent mismatch otherwise: required=95.57, discount=95.56, local paid=0.01 — without $paid folded in
-        // here, usedBalanceApplied is computed as if that 0.01 payment didn't exist, so it's effectively
-        // counted twice (once directly as $paid, once more by leaving usedBalanceApplied too high by the
-        // same amount), making $total come out a genuine 95.58, not 95.57.
-        $usedBalanceApplied = app(\App\Services\Payment\RequiredAmountCalculator::class)
-            ->calculateUsedBalanceApplied($rawRequiredAmount, $paidAmount + $paid, $usedBalance, $discount);
+        // The authoritative business rule (confirmed directly): remaining = max(0, rawRequiredAmount -
+        // localPaidTotal - dynamicsPaidAmount - discount); usedBalanceApplied = min(totalUsedBalance,
+        // remaining). Both $paid (local 'paid' payments, an app-level concept) and $paidAmount (DY365's own,
+        // independent PaidAmount field — does NOT represent the local payments) are real, separate amounts
+        // already settled, and both reduce what's left for used_balance to cover; neither is folded into
+        // the other or excluded. Always compared against $rawRequiredAmount, never a separately-reduced
+        // value — see the (now-removed) flag-gated $requiredAmount reassignment this used to have above:
+        // comparing $total (which itself already fully, correctly consumes used_balance) against that
+        // separately, inconsistently-reduced value produced a confirmed, genuine production mismatch
+        // (not a rounding issue) whenever discount and a sizeable used_balance were both involved.
+        if ($newCalculationActive) {
+            $usedBalanceApplied = app(\App\Services\Payment\RequiredAmountCalculator::class)
+                ->calculateUsedBalanceApplied($rawRequiredAmount, $paidAmount + $paid, $usedBalance, $discount);
 
-        $total = $paid + $discount + $usedBalanceApplied;
+            $total = $paidAmount + $paid + $discount + $usedBalanceApplied;
+        } else {
+            // Flag off — original, unchanged behavior: used_balance (and DY365's own PaidAmount) play no
+            // part in this check at all.
+            $total = $paid + $discount;
+        }
 
         // Comparing as exact integer cents (round(x * 100)), not raw floats — summing several
-        // separately-computed floats (paid + discount + usedBalanceApplied) can still accumulate a tiny
-        // binary floating-point error even once the underlying amounts genuinely match exactly, and
-        // integer arithmetic has no such representation error at all.
-        if ((int) round($requiredAmount * 100) !== (int) round($total * 100)) {
+        // separately-computed floats can still accumulate a tiny binary floating-point error even once the
+        // underlying amounts genuinely match exactly, and integer arithmetic has no such representation
+        // error at all.
+        if ((int) round($rawRequiredAmount * 100) !== (int) round($total * 100)) {
             return [
                 'ok'       => false,
                 'reason'   => 'amount_mismatch',
-                'required' => $requiredAmount,
+                'required' => $rawRequiredAmount,
                 'paid'     => $total,
             ];
         }

@@ -22,48 +22,23 @@ class PaymentCompletionDispatcher
             return ['ok' => true, 'skipped' => true, 'reason' => 'already_completed'];
         }
         $appointmentData = $this->getAppointmentDataFromDynamics($appointment);
-        $required = (float) ($appointmentData['required_amount'] ?? 0);
         $relatedBookId = $appointment->related_book_id ?? null;
 
-        // ✅ New required_amount calculation (Step 4 — same shared
-        // calculator/flag as sendPaymentLinks/completeAppointment/
-        // checkPaymentStatus). PaidAmount/used_balance are only present
-        // when $appointmentData came from the live DY365 response
-        // (source === 'dynamics'); the DB-fallback branch has neither
-        // key, so they safely default to 0 there — same as
-        // required_amount's own existing fallback.
-        if (\App\Models\Setting::isActive('new_required_amount_calculation_active')) {
-            $paidAmount  = (float) ($appointmentData['PaidAmount'] ?? 0);
-            $usedBalance = abs((float) ($appointmentData['used_balance'] ?? 0));
-
-            $required = app(\App\Services\Payment\RequiredAmountCalculator::class)
-                ->calculate($required, $paidAmount, $usedBalance);
-        }
-        // The appointment's own local discount — a 100%-discount appointment (discount covers
-        // required_amount entirely, see FullDiscountGuard) has zero real 'paid' payments by design, the
-        // same way a genuinely required_amount===0 appointment does — yet $required alone never reflects
-        // that, since discount is a local application concept DY365 itself doesn't factor into
-        // required_amount/PaidAmount/UsedBalance. Used only for the "is anything still genuinely owed"
-        // decisions below (the lock-marker reset and the no_paid_payments/sales_lines_empty fallbacks) —
-        // $required itself is left untouched everywhere else (e.g. the DY365 request body below still
-        // reports the real, un-discounted required_amount; Discount is reported to DY365 separately).
-        //
-        // used_balance is also factored in here now — not just discount — using the raw, un-adjusted
-        // required_amount/PaidAmount/used_balance DY365 reported (not the possibly already-reduced $required
-        // above), so this reflects what's genuinely still owed regardless of whether
-        // new_required_amount_calculation_active happens to be on. discount is applied before used_balance
-        // (see calculateUsedBalanceApplied()) — e.g. required_amount=30, discount=10, used_balance=30: only
-        // 20 of the used_balance is ever considered "applied", not the full 30, so a customer's remaining
-        // 10 isn't silently consumed by an appointment that only needed 20 of it.
+        // The authoritative business rule (confirmed directly): remaining = max(0, rawRequiredAmount -
+        // localPaidTotal - dynamicsPaidAmount - discount); usedBalanceApplied = min(totalUsedBalance,
+        // remaining). Both $localPaidTotal (local 'paid' payments, an app-level concept) and
+        // $paidAmountForBody (DY365's own, independent PaidAmount field — does NOT represent the local
+        // payments) are real, separate amounts already settled, and both reduce what's left for used_balance
+        // to cover; neither is folded into the other or excluded. Always compared against
+        // $rawRequiredAmount — a previous version of this method separately reduced a $required variable by
+        // the full used_balance via a feature-flag-gated calculation that never knew about discount at all,
+        // then compared $remainingAfterDiscount against that inconsistent value instead — two numbers that
+        // disagreed whenever discount and a sizeable used_balance were both involved, confirmed as a
+        // genuine, real production mismatch (not a rounding issue).
         $discountValue = (float) ($appointment->discount ?? 0);
         $rawRequiredAmount = (float) ($appointmentData['required_amount'] ?? 0);
         $paidAmountForBody = (float) ($appointmentData['PaidAmount'] ?? 0);
         $totalUsedBalance = abs((float) ($appointmentData['used_balance'] ?? 0));
-        // Local 'paid' payments folded in here alongside DY365's own PaidAmount — not just discount — the
-        // same gap CheckCompleteService::checkPayments() had: without it, a local payment is effectively
-        // counted twice (once directly via SalesLines, once more by leaving usedBalanceApplied too high
-        // by that same amount), which overstates what's still owed and makes the DY365 body's own
-        // UsedBalance wrong.
         $localPaidTotal = (float) $appointment->payments()->where('status', 'paid')->sum('price');
         $usedBalanceApplied = app(RequiredAmountCalculator::class)->calculateUsedBalanceApplied(
             $rawRequiredAmount,
@@ -72,7 +47,7 @@ class PaymentCompletionDispatcher
             $discountValue
         );
 
-        $remainingAfterDiscount = max(0, $required - $discountValue - $usedBalanceApplied);
+        $remainingAfterDiscount = max(0, $rawRequiredAmount - $discountValue - $usedBalanceApplied);
 
         // Saved regardless of whether this call ends up actually completing the appointment — these two
         // values describe what DY365's own data looks like right now (the full balance available, and how
@@ -227,12 +202,10 @@ class PaymentCompletionDispatcher
 
         // 4) build body
         //
-        // PaidAmount / UsedBalance here are informational payload fields for DY365 — computed fresh from
-        // $appointmentData regardless of whether the new_required_amount_calculation_active flag is on,
-        // since they're just reporting what happened, not changing $required itself. UsedBalance
-        // specifically reflects the amount ACTUALLY consumed (discount applied first, then only as much of
-        // the balance as still needed — see $usedBalanceApplied above), not the raw available balance DY365
-        // reported.
+        // PaidAmount reported here is DY365's own, as-is. UsedBalance is $usedBalanceApplied computed above
+        // — the amount ACTUALLY consumed (localPaidTotal and DY365's own PaidAmount subtracted first,
+        // alongside discount, then only as much of the remaining balance as still needed), never the raw
+        // available balance DY365 reported.
         $body = [
             '_contract' => array_merge([
                 'worker'            => $appointment->tech_id ?? null,
@@ -611,31 +584,18 @@ class PaymentCompletionDispatcher
 
         // ── Load Dynamics data + required amount ──────────────────────────
         $appointmentData = $this->getAppointmentDataFromDynamics($appointment);
-        $required        = (float) ($appointmentData['required_amount'] ?? 0);
-
-        // ✅ Same new calculation as dispatch() — kept in sync since this
-        // method exists specifically to predict dispatch()'s outcome.
-        if (\App\Models\Setting::isActive('new_required_amount_calculation_active')) {
-            $paidAmount  = (float) ($appointmentData['PaidAmount'] ?? 0);
-            $usedBalance = abs((float) ($appointmentData['used_balance'] ?? 0));
-
-            $required = app(\App\Services\Payment\RequiredAmountCalculator::class)
-                ->calculate($required, $paidAmount, $usedBalance);
-        }
 
         // Same reasoning as dispatch()'s own $remainingAfterDiscount/$usedBalanceApplied — kept in sync for
-        // the same reason the rest of this method already is. Read-only here, same as the rest of
-        // preCheck(): computed for the decisions below, never persisted (no markers written, no command
-        // fired — this method only predicts dispatch()'s outcome, it never performs it).
+        // the same reason the rest of this method already is (the authoritative business rule: remaining =
+        // max(0, rawRequiredAmount - localPaidTotal - dynamicsPaidAmount - discount); usedBalanceApplied =
+        // min(totalUsedBalance, remaining) — see dispatch()'s own docblock for the full reasoning). Always
+        // compared against $rawRequiredAmount, never a separately flag-reduced value. Read-only here, same
+        // as the rest of preCheck(): computed for the decisions below, never persisted (no markers written,
+        // no command fired — this method only predicts dispatch()'s outcome, it never performs it).
         $discountValue = (float) ($appointment->discount ?? 0);
         $rawRequiredAmount = (float) ($appointmentData['required_amount'] ?? 0);
         $paidAmountForBody = (float) ($appointmentData['PaidAmount'] ?? 0);
         $totalUsedBalance = abs((float) ($appointmentData['used_balance'] ?? 0));
-        // Local 'paid' payments folded in here alongside DY365's own PaidAmount — not just discount — the
-        // same gap CheckCompleteService::checkPayments() had: without it, a local payment is effectively
-        // counted twice (once directly via SalesLines, once more by leaving usedBalanceApplied too high
-        // by that same amount), which overstates what's still owed and makes the DY365 body's own
-        // UsedBalance wrong.
         $localPaidTotal = (float) $appointment->payments()->where('status', 'paid')->sum('price');
         $usedBalanceApplied = app(RequiredAmountCalculator::class)->calculateUsedBalanceApplied(
             $rawRequiredAmount,
@@ -644,7 +604,7 @@ class PaymentCompletionDispatcher
             $discountValue
         );
 
-        $remainingAfterDiscount = max(0, $required - $discountValue - $usedBalanceApplied);
+        $remainingAfterDiscount = max(0, $rawRequiredAmount - $discountValue - $usedBalanceApplied);
 
         $serialPayload   = $this->buildSalesLinesSerial($appointmentData);
 
