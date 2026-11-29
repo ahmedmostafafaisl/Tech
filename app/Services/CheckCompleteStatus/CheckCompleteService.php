@@ -42,6 +42,14 @@ class CheckCompleteService
 
         $requiredAmount = (float) $singleAppointment['required_amount'];
 
+        // Read regardless of the flag below, and kept at this raw value (never reassigned by it) — used
+        // only for usedBalanceApplied further down, which needs the same, un-adjusted inputs
+        // PaymentCompletionDispatcher::dispatch() itself uses for its own identical reporting purpose, not
+        // whatever $requiredAmount becomes after the flag-gated recalculation right below.
+        $rawRequiredAmount = $requiredAmount;
+        $paidAmount  = (float) ($singleAppointment['PaidAmount'] ?? 0);
+        $usedBalance = abs((float) ($singleAppointment['used_balance'] ?? 0));
+
         // ✅ Same shared calculator/flag as sendPaymentLinks/completeAppointment/
         // checkPaymentStatus/PaymentCompletionDispatcher — this was the one
         // place in the whole required_amount rework that still compared
@@ -51,9 +59,6 @@ class CheckCompleteService
         // correctly recalculated by sendPaymentLinks(), but this method
         // never applied the same formula to what it compares it against).
         if (\App\Models\Setting::isActive('new_required_amount_calculation_active')) {
-            $paidAmount  = (float) ($singleAppointment['PaidAmount'] ?? 0);
-            $usedBalance = (float) ($singleAppointment['used_balance'] ?? 0);
-
             $requiredAmount = app(\App\Services\Payment\RequiredAmountCalculator::class)
                 ->calculate($requiredAmount, $paidAmount, $usedBalance);
         }
@@ -80,7 +85,17 @@ class CheckCompleteService
             ->sum('price');
 
         $discount = (float) ($directAppointment->discount ?? 0);
-        $total    = $paid + $discount;
+
+        // used_balance covers whatever discount+paid didn't — e.g. required_amount=30, discount=10,
+        // used_balance=30: only 20 is ever "used" here, not the full 30, matching exactly what
+        // PaymentCompletionDispatcher::dispatch() reports to DY365 as UsedBalance for this same appointment.
+        // Confirmed in production: without this, any appointment relying on used_balance (not just discount
+        // alone) to settle the remainder always failed this check with amount_mismatch, since $total
+        // previously had no way to account for it at all.
+        $usedBalanceApplied = app(\App\Services\Payment\RequiredAmountCalculator::class)
+            ->calculateUsedBalanceApplied($rawRequiredAmount, $paidAmount, $usedBalance, $discount);
+
+        $total = $paid + $discount + $usedBalanceApplied;
 
         if (abs($requiredAmount - $total) > 0.01) {
             return [

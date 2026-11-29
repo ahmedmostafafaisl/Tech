@@ -47,7 +47,34 @@ class PaymentCompletionDispatcher
         // decisions below (the lock-marker reset and the no_paid_payments/sales_lines_empty fallbacks) —
         // $required itself is left untouched everywhere else (e.g. the DY365 request body below still
         // reports the real, un-discounted required_amount; Discount is reported to DY365 separately).
-        $remainingAfterDiscount = max(0, $required - (float) ($appointment->discount ?? 0));
+        //
+        // used_balance is also factored in here now — not just discount — using the raw, un-adjusted
+        // required_amount/PaidAmount/used_balance DY365 reported (not the possibly already-reduced $required
+        // above), so this reflects what's genuinely still owed regardless of whether
+        // new_required_amount_calculation_active happens to be on. discount is applied before used_balance
+        // (see calculateUsedBalanceApplied()) — e.g. required_amount=30, discount=10, used_balance=30: only
+        // 20 of the used_balance is ever considered "applied", not the full 30, so a customer's remaining
+        // 10 isn't silently consumed by an appointment that only needed 20 of it.
+        $discountValue = (float) ($appointment->discount ?? 0);
+        $rawRequiredAmount = (float) ($appointmentData['required_amount'] ?? 0);
+        $paidAmountForBody = (float) ($appointmentData['PaidAmount'] ?? 0);
+        $totalUsedBalance = abs((float) ($appointmentData['used_balance'] ?? 0));
+        $usedBalanceApplied = app(RequiredAmountCalculator::class)->calculateUsedBalanceApplied(
+            $rawRequiredAmount,
+            $paidAmountForBody,
+            $totalUsedBalance,
+            $discountValue
+        );
+
+        $remainingAfterDiscount = max(0, $required - $discountValue - $usedBalanceApplied);
+
+        // Saved regardless of whether this call ends up actually completing the appointment — these two
+        // values describe what DY365's own data looks like right now (the full balance available, and how
+        // much of it this appointment's own discount+required_amount would actually consume), not whether
+        // the send succeeded.
+        $appointment->total_used_balance = $totalUsedBalance;
+        $appointment->used_balance_applied = $usedBalanceApplied;
+        $appointment->save();
 
 
         $serialPayload = $this->buildSalesLinesSerial($appointmentData);
@@ -194,23 +221,12 @@ class PaymentCompletionDispatcher
 
         // 4) build body
         //
-        // PaidAmount / UsedBalance here are informational payload fields
-        // for DY365 — computed fresh from $appointmentData regardless of
-        // whether the new_required_amount_calculation_active flag is on,
-        // since they're just reporting what happened, not changing
-        // $required itself. UsedBalance specifically reflects the amount
-        // ACTUALLY consumed by the calculation (0 if paidAmount alone
-        // already covered everything), not the raw available balance
-        // DY365 reported — that's why calculateUsedBalanceApplied() is
-        // used here instead of just passing used_balance straight through.
-        $rawRequiredAmount = (float) ($appointmentData['required_amount'] ?? 0);
-        $paidAmountForBody = (float) ($appointmentData['PaidAmount'] ?? 0);
-        $usedBalanceApplied = app(RequiredAmountCalculator::class)->calculateUsedBalanceApplied(
-            $rawRequiredAmount,
-            $paidAmountForBody,
-            abs((float) ($appointmentData['used_balance'] ?? 0))
-        );
-
+        // PaidAmount / UsedBalance here are informational payload fields for DY365 — computed fresh from
+        // $appointmentData regardless of whether the new_required_amount_calculation_active flag is on,
+        // since they're just reporting what happened, not changing $required itself. UsedBalance
+        // specifically reflects the amount ACTUALLY consumed (discount applied first, then only as much of
+        // the balance as still needed — see $usedBalanceApplied above), not the raw available balance DY365
+        // reported.
         $body = [
             '_contract' => array_merge([
                 'worker'            => $appointment->tech_id ?? null,
@@ -601,9 +617,22 @@ class PaymentCompletionDispatcher
                 ->calculate($required, $paidAmount, $usedBalance);
         }
 
-        // Same reasoning as dispatch()'s own $remainingAfterDiscount — kept in sync for the same reason
-        // the rest of this method already is.
-        $remainingAfterDiscount = max(0, $required - (float) ($appointment->discount ?? 0));
+        // Same reasoning as dispatch()'s own $remainingAfterDiscount/$usedBalanceApplied — kept in sync for
+        // the same reason the rest of this method already is. Read-only here, same as the rest of
+        // preCheck(): computed for the decisions below, never persisted (no markers written, no command
+        // fired — this method only predicts dispatch()'s outcome, it never performs it).
+        $discountValue = (float) ($appointment->discount ?? 0);
+        $rawRequiredAmount = (float) ($appointmentData['required_amount'] ?? 0);
+        $paidAmountForBody = (float) ($appointmentData['PaidAmount'] ?? 0);
+        $totalUsedBalance = abs((float) ($appointmentData['used_balance'] ?? 0));
+        $usedBalanceApplied = app(RequiredAmountCalculator::class)->calculateUsedBalanceApplied(
+            $rawRequiredAmount,
+            $paidAmountForBody,
+            $totalUsedBalance,
+            $discountValue
+        );
+
+        $remainingAfterDiscount = max(0, $required - $discountValue - $usedBalanceApplied);
 
         $serialPayload   = $this->buildSalesLinesSerial($appointmentData);
 
@@ -725,7 +754,7 @@ class PaymentCompletionDispatcher
                 'worker'            => $appointment->tech_id ?? null,
                 'SalesOrderId'      => $appointment->sales_order_id,
                 'BookId'            => $appointment->book_id,
-                // 'UsedBalance'       => (float) ($appointment->used_balance ?? 0),
+                'UsedBalance'       => $usedBalanceApplied,
                 'Discount'          => (float) ($appointment->discount ?? 0),
                 'SalesLines'        => $salesLines,
                 'InstalltionStatus' => $installmentStatus,
