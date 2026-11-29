@@ -89,15 +89,22 @@ class CheckCompleteService
         // used_balance covers whatever discount+paid didn't — e.g. required_amount=30, discount=10,
         // used_balance=30: only 20 is ever "used" here, not the full 30, matching exactly what
         // PaymentCompletionDispatcher::dispatch() reports to DY365 as UsedBalance for this same appointment.
-        // Confirmed in production: without this, any appointment relying on used_balance (not just discount
-        // alone) to settle the remainder always failed this check with amount_mismatch, since $total
-        // previously had no way to account for it at all.
+        // $paid (the local 'paid' payments sum, added separately into $total below) must be included here
+        // too, alongside DY365's own PaidAmount — confirmed in production as a real, non-float-related 1-
+        // cent mismatch otherwise: required=95.57, discount=95.56, local paid=0.01 — without $paid folded in
+        // here, usedBalanceApplied is computed as if that 0.01 payment didn't exist, so it's effectively
+        // counted twice (once directly as $paid, once more by leaving usedBalanceApplied too high by the
+        // same amount), making $total come out a genuine 95.58, not 95.57.
         $usedBalanceApplied = app(\App\Services\Payment\RequiredAmountCalculator::class)
-            ->calculateUsedBalanceApplied($rawRequiredAmount, $paidAmount, $usedBalance, $discount);
+            ->calculateUsedBalanceApplied($rawRequiredAmount, $paidAmount + $paid, $usedBalance, $discount);
 
         $total = $paid + $discount + $usedBalanceApplied;
 
-        if (abs($requiredAmount - $total) > 0.01) {
+        // Comparing as exact integer cents (round(x * 100)), not raw floats — summing several
+        // separately-computed floats (paid + discount + usedBalanceApplied) can still accumulate a tiny
+        // binary floating-point error even once the underlying amounts genuinely match exactly, and
+        // integer arithmetic has no such representation error at all.
+        if ((int) round($requiredAmount * 100) !== (int) round($total * 100)) {
             return [
                 'ok'       => false,
                 'reason'   => 'amount_mismatch',

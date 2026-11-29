@@ -59,9 +59,15 @@ class PaymentCompletionDispatcher
         $rawRequiredAmount = (float) ($appointmentData['required_amount'] ?? 0);
         $paidAmountForBody = (float) ($appointmentData['PaidAmount'] ?? 0);
         $totalUsedBalance = abs((float) ($appointmentData['used_balance'] ?? 0));
+        // Local 'paid' payments folded in here alongside DY365's own PaidAmount — not just discount — the
+        // same gap CheckCompleteService::checkPayments() had: without it, a local payment is effectively
+        // counted twice (once directly via SalesLines, once more by leaving usedBalanceApplied too high
+        // by that same amount), which overstates what's still owed and makes the DY365 body's own
+        // UsedBalance wrong.
+        $localPaidTotal = (float) $appointment->payments()->where('status', 'paid')->sum('price');
         $usedBalanceApplied = app(RequiredAmountCalculator::class)->calculateUsedBalanceApplied(
             $rawRequiredAmount,
-            $paidAmountForBody,
+            $paidAmountForBody + $localPaidTotal,
             $totalUsedBalance,
             $discountValue
         );
@@ -625,9 +631,15 @@ class PaymentCompletionDispatcher
         $rawRequiredAmount = (float) ($appointmentData['required_amount'] ?? 0);
         $paidAmountForBody = (float) ($appointmentData['PaidAmount'] ?? 0);
         $totalUsedBalance = abs((float) ($appointmentData['used_balance'] ?? 0));
+        // Local 'paid' payments folded in here alongside DY365's own PaidAmount — not just discount — the
+        // same gap CheckCompleteService::checkPayments() had: without it, a local payment is effectively
+        // counted twice (once directly via SalesLines, once more by leaving usedBalanceApplied too high
+        // by that same amount), which overstates what's still owed and makes the DY365 body's own
+        // UsedBalance wrong.
+        $localPaidTotal = (float) $appointment->payments()->where('status', 'paid')->sum('price');
         $usedBalanceApplied = app(RequiredAmountCalculator::class)->calculateUsedBalanceApplied(
             $rawRequiredAmount,
-            $paidAmountForBody,
+            $paidAmountForBody + $localPaidTotal,
             $totalUsedBalance,
             $discountValue
         );
