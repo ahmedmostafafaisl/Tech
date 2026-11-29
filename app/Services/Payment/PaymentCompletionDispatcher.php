@@ -47,7 +47,15 @@ class PaymentCompletionDispatcher
             $discountValue
         );
 
-        $remainingAfterDiscount = max(0, $rawRequiredAmount - $discountValue - $usedBalanceApplied);
+        // localPaidTotal and paidAmountForBody subtracted here directly, not just relied on indirectly
+        // through usedBalanceApplied's own internal calculation — usedBalanceApplied only correctly
+        // "absorbs" them when totalUsedBalance is large enough to fully cover what's left after them; when
+        // it is (the common case), leaving them out here still produced a confirmed, genuine production
+        // false rejection: required=1099, discount=95.56, localPaidTotal=0.01, paidAmountForBody=0,
+        // usedBalanceApplied=1003.43 (fully covering everything) still left a stray 0.01 unaccounted for in
+        // this formula alone, which (plus floating-point noise) exceeded the 0.01 threshold and triggered
+        // no_paid_payments on a genuinely fully-settled appointment.
+        $remainingAfterDiscount = max(0, $rawRequiredAmount - $discountValue - $localPaidTotal - $paidAmountForBody - $usedBalanceApplied);
 
         // Saved regardless of whether this call ends up actually completing the appointment — these two
         // values describe what DY365's own data looks like right now (the full balance available, and how
@@ -604,7 +612,7 @@ class PaymentCompletionDispatcher
             $discountValue
         );
 
-        $remainingAfterDiscount = max(0, $rawRequiredAmount - $discountValue - $usedBalanceApplied);
+        $remainingAfterDiscount = max(0, $rawRequiredAmount - $discountValue - $localPaidTotal - $paidAmountForBody - $usedBalanceApplied);
 
         $serialPayload   = $this->buildSalesLinesSerial($appointmentData);
 
