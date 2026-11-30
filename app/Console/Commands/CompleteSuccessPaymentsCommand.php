@@ -10,7 +10,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use App\Services\Payment\TechnicianSendCooldown;
 use App\Services\Payment\PaymentCompletionValidator;
-use App\Http\Controllers\Api\NewDirectIntegrationController;
 
 class CompleteSuccessPaymentsCommand extends Command
 {
@@ -132,58 +131,41 @@ class CompleteSuccessPaymentsCommand extends Command
 
         try {
             /**
-             * 🟡 Step 1: Get required amount
-             */
-            $controller = app(NewDirectIntegrationController::class);
-            $singleAppointment = $controller->refSingleAppointmentByBookId($bookId);
-
-            if ($singleAppointment instanceof \Illuminate\Http\JsonResponse) {
-                $singleAppointment = $singleAppointment->getData(true);
-            }
-
-            $requiredAmount = $singleAppointment['required_amount'] ?? null;
-            if ($requiredAmount === null) {
-                return $this->saveIssueAndStop(
-                    'Unable to retrieve required amount',
-                    $appointment,
-                    $appointmentId,
-                    $salesOrderId,
-                    $bookId,
-                    $body
-                );
-            }
-
-            $requiredAmount = (float) $requiredAmount;
-
-            // ✅ Same shared calculator/flag as sendPaymentLinks/completeAppointment/
-            // checkPaymentStatus/PaymentCompletionDispatcher/checkPayments() —
-            // this was a SECOND, independent place (separate from
-            // CheckCompleteService::checkPayments(), already fixed) that
-            // still compared against the RAW DY365 value instead of the
-            // correctly-calculated one, causing the exact same false
-            // "Amount mismatch" for any appointment where PaidAmount/
-            // used_balance actually reduced what's owed.
-            if (\App\Models\Setting::isActive('new_required_amount_calculation_active')) {
-                $paidAmount  = (float) ($singleAppointment['PaidAmount'] ?? 0);
-                $usedBalance = (float) ($singleAppointment['used_balance'] ?? 0);
-
-                $requiredAmount = app(\App\Services\Payment\RequiredAmountCalculator::class)
-                    ->calculate($requiredAmount, $paidAmount, $usedBalance);
-            }
-
-            /**
-             * 🟢 Step 2: Calculate amount
+             * 🟡 Step 1: Reconcile against the immutable snapshot PaymentCompletionDispatcher::dispatch()
+             * already built and validated (via CheckCompleteService::checkPayments(), moments before
+             * queuing this same command) — never re-derive amounts with a second, independent formula.
+             *
+             * Confirmed directly (full investigation, "Investigate and propose a targeted fix..."): this
+             * command previously re-fetched required_amount fresh via refSingleAppointmentByBookId(), then
+             * reduced it through RequiredAmountCalculator::calculate() WITHOUT a $discount argument at all
+             * — a different, inconsistent formula from the one dispatch()/preCheck()/checkPayments() all
+             * share — while separately comparing that against $totalAmount + $discount, which never
+             * accounted for PaidAmount or UsedBalance at all. The two sides of that comparison shared no
+             * common inputs, and reproduced the exact live production error even from a single, consistent
+             * snapshot (no timing race needed): required=259, PaidAmount=0, used_balance=695, discount=100
+             * — calculate(259, 0, 695) alone nets required_amount down to 0, while totalAmount(0, dummy
+             * SalesLines) + discount(100) = 100, producing "Amount mismatch" on an appointment dispatch()
+             * had already confirmed was fully, correctly settled.
+             *
+             * The invariant dispatch()/checkPayments() already established and require to be true before
+             * ever queuing this command: SalesLines_sum + Discount + PaidAmount + UsedBalance ==
+             * dy_required_amount. SalesLines_sum is the same local 'paid' payments total as
+             * PaymentCompletionDispatcher's own $localPaidTotal (0.0 for the dummy fallback line);
+             * dy_required_amount is the exact rawRequiredAmount dispatch() itself used, persisted the same
+             * instant this command was queued — not a fresh, later DY365 fetch, which can both drift out of
+             * sync with the body already built (a different live snapshot) and apply a different formula
+             * (as it did here) to whatever it fetches.
              */
             $totalAmount = (float) collect($salesLines)->sum(
                 fn($line) => (float) ($line['TotalAmount'] ?? 0)
             );
 
-            $discount = (float) ($contract['Discount'] ?? 0);
+            $discount    = (float) ($contract['Discount'] ?? 0);
+            $paidAmount  = (float) ($contract['PaidAmount'] ?? 0);
+            $usedBalance = (float) ($contract['UsedBalance'] ?? 0);
 
-            // ⚠️ لو خصمك في البودي بييجي موجب (50) يبقى لازم تطرحه.
-            // لكن في نظامك غالبًا الخصم هو قيمة بتتجمع مع المدفوعات عشان يوصل للـ required.
-            // (PaidSum + Discount == Required) => calculated = total + discount
-            $calculatedAmount = $totalAmount + $discount;
+            $calculatedAmount = $totalAmount + $discount + $paidAmount + $usedBalance;
+            $requiredAmount   = (float) ($appointment->dy_required_amount ?? 0);
 
             /**
              * 🟠 Step 3: Amount mismatch
