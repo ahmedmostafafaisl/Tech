@@ -40,8 +40,20 @@ class PaymentCompletionDispatcher
         $paidAmountForBody = (float) ($appointmentData['PaidAmount'] ?? 0);
         $totalUsedBalance = abs((float) ($appointmentData['used_balance'] ?? 0));
         $localPaidTotal = (float) $appointment->payments()->where('status', 'paid')->sum('price');
+
+        // DY365's own RequiredAmount can already be pre-netted against used_balance internally
+        // (RequiredAmount = max(0, TotalAmountSum - UsedBalance)) — confirmed directly, the same rule
+        // already applied to sendPaymentLinks()'s own validation. When this is the case (TotalAmountSum >
+        // rawRequiredAmount), usedBalanceApplied — sent to DY365 as UsedBalance below — must be computed
+        // against the TRUE total (TotalAmountSum), not the already-netted value: confirmed live, DY365's
+        // own completion endpoint rejected a request with "Amount mismatch" (its own required_amount=0,
+        // calculated_amount=200) precisely because Discount+UsedBalance+PaidAmount summed to 200 against
+        // DY365's required_amount of 0, instead of against TotalAmountSum as DY365 itself expects.
+        $totalAmountSumForBase = (float) ($appointmentData['TotalAmountSum'] ?? 0);
+        $effectiveBase = $totalAmountSumForBase > $rawRequiredAmount ? $totalAmountSumForBase : $rawRequiredAmount;
+
         $usedBalanceApplied = app(RequiredAmountCalculator::class)->calculateUsedBalanceApplied(
-            $rawRequiredAmount,
+            $effectiveBase,
             $paidAmountForBody + $localPaidTotal,
             $totalUsedBalance,
             $discountValue
@@ -55,7 +67,7 @@ class PaymentCompletionDispatcher
         // usedBalanceApplied=1003.43 (fully covering everything) still left a stray 0.01 unaccounted for in
         // this formula alone, which (plus floating-point noise) exceeded the 0.01 threshold and triggered
         // no_paid_payments on a genuinely fully-settled appointment.
-        $remainingAfterDiscount = max(0, $rawRequiredAmount - $discountValue - $localPaidTotal - $paidAmountForBody - $usedBalanceApplied);
+        $remainingAfterDiscount = max(0, $effectiveBase - $discountValue - $localPaidTotal - $paidAmountForBody - $usedBalanceApplied);
 
         // Saved regardless of whether this call ends up actually completing the appointment — these two
         // values describe what DY365's own data looks like right now (the full balance available, and how
@@ -605,14 +617,21 @@ class PaymentCompletionDispatcher
         $paidAmountForBody = (float) ($appointmentData['PaidAmount'] ?? 0);
         $totalUsedBalance = abs((float) ($appointmentData['used_balance'] ?? 0));
         $localPaidTotal = (float) $appointment->payments()->where('status', 'paid')->sum('price');
+
+        // Same reasoning as dispatch()'s own $effectiveBase — kept in sync for the same reason the rest of
+        // this method already is: DY365's own RequiredAmount can already be pre-netted against used_balance
+        // internally, confirmed live via a genuine "Amount mismatch" from DY365's own completion endpoint.
+        $totalAmountSumForBase = (float) ($appointmentData['TotalAmountSum'] ?? 0);
+        $effectiveBase = $totalAmountSumForBase > $rawRequiredAmount ? $totalAmountSumForBase : $rawRequiredAmount;
+
         $usedBalanceApplied = app(RequiredAmountCalculator::class)->calculateUsedBalanceApplied(
-            $rawRequiredAmount,
+            $effectiveBase,
             $paidAmountForBody + $localPaidTotal,
             $totalUsedBalance,
             $discountValue
         );
 
-        $remainingAfterDiscount = max(0, $rawRequiredAmount - $discountValue - $localPaidTotal - $paidAmountForBody - $usedBalanceApplied);
+        $remainingAfterDiscount = max(0, $effectiveBase - $discountValue - $localPaidTotal - $paidAmountForBody - $usedBalanceApplied);
 
         $serialPayload   = $this->buildSalesLinesSerial($appointmentData);
 

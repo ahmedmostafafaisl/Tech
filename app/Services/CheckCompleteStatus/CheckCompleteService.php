@@ -48,6 +48,16 @@ class CheckCompleteService
         $paidAmount  = (float) ($singleAppointment['PaidAmount'] ?? 0);
         $usedBalance = abs((float) ($singleAppointment['used_balance'] ?? 0));
 
+        // DY365's own RequiredAmount can already be pre-netted against used_balance internally
+        // (RequiredAmount = max(0, TotalAmountSum - UsedBalance)) — confirmed directly, and confirmed live
+        // as a genuine "Amount mismatch" from DY365's own completion endpoint when
+        // PaymentCompletionDispatcher sends UsedBalance computed against the already-netted value instead.
+        // When TotalAmountSum > rawRequiredAmount, everything below must be computed against TotalAmountSum
+        // too — kept in sync with dispatch()'s/preCheck()'s own $effectiveBase, since this check validates
+        // the exact same body those methods build and send.
+        $totalAmountSumForBase = (float) ($singleAppointment['TotalAmountSum'] ?? 0);
+        $effectiveBase = $totalAmountSumForBase > $rawRequiredAmount ? $totalAmountSumForBase : $rawRequiredAmount;
+
         $newCalculationActive = \App\Models\Setting::isActive('new_required_amount_calculation_active');
 
         /**
@@ -85,7 +95,7 @@ class CheckCompleteService
         // (not a rounding issue) whenever discount and a sizeable used_balance were both involved.
         if ($newCalculationActive) {
             $usedBalanceApplied = app(\App\Services\Payment\RequiredAmountCalculator::class)
-                ->calculateUsedBalanceApplied($rawRequiredAmount, $paidAmount + $paid, $usedBalance, $discount);
+                ->calculateUsedBalanceApplied($effectiveBase, $paidAmount + $paid, $usedBalance, $discount);
 
             $total = $paidAmount + $paid + $discount + $usedBalanceApplied;
         } else {
@@ -98,11 +108,11 @@ class CheckCompleteService
         // separately-computed floats can still accumulate a tiny binary floating-point error even once the
         // underlying amounts genuinely match exactly, and integer arithmetic has no such representation
         // error at all.
-        if ((int) round($rawRequiredAmount * 100) !== (int) round($total * 100)) {
+        if ((int) round($effectiveBase * 100) !== (int) round($total * 100)) {
             return [
                 'ok'       => false,
                 'reason'   => 'amount_mismatch',
-                'required' => $rawRequiredAmount,
+                'required' => $effectiveBase,
                 'paid'     => $total,
             ];
         }

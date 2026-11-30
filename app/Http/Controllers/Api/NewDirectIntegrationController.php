@@ -2277,7 +2277,7 @@ class NewDirectIntegrationController extends Controller
                 ], 400);
             }
 
-            return DB::transaction(function () use ($sales_order_id, $book_id, $tech_id, $discount_value, $paymentsInput, $required_amount, $lines, &$results, $request, $logService, $items, $InstallmentStatus, $paidAmountValue, $usedBalanceValue) {
+            return DB::transaction(function () use ($sales_order_id, $book_id, $tech_id, $discount_value, $paymentsInput, $required_amount, $lines, &$results, $request, $logService, $items, $InstallmentStatus, $paidAmountValue, $usedBalanceValue, $totalAmountSum) {
                 $directAppointment = DirectAppointment::firstOrCreate(
                     ['book_id' => $book_id],
                     [
@@ -2323,7 +2323,32 @@ class NewDirectIntegrationController extends Controller
                 }
 
                 $new_payments_total = (float) collect($paymentsInput)->sum('price');
-                $calculated_total = $final_discount + $paid_total + $new_payments_total;
+
+                // DY365's own RequiredAmount can already be pre-netted against used_balance internally
+                // (RequiredAmount = max(0, TotalAmountSum - UsedBalance)) — confirmed directly:
+                // TotalAmountSum=259, UsedBalance=695, RequiredAmount=0 (259-695, clamped at 0). When this
+                // is the case (TotalAmountSum > required_amount), a discount compared against the
+                // already-netted required_amount makes no sense — there's nothing left there to discount.
+                // The TRUE base is TotalAmountSum: discount is applied against it directly, with the
+                // wallet (used_balance) covering whatever's left after discount+paid, and the unused
+                // wallet remainder staying available for later — confirmed directly as the intended
+                // business rule for this exact scenario. Scope: sendPaymentLinks() only, for now — the
+                // send-completion/dispatch() calculation keeps its existing, required_amount-based logic
+                // unchanged.
+                if ($totalAmountSum > $required_amount) {
+                    $remainingBeforeWallet = max(0, $totalAmountSum - $final_discount - $paid_total - $new_payments_total);
+                    $usedBalanceAppliedForCheck = min($usedBalanceValue, $remainingBeforeWallet);
+                    $calculated_total = $final_discount + $paid_total + $new_payments_total + $usedBalanceAppliedForCheck;
+                    $compareAgainst = $totalAmountSum;
+
+                    $directAppointment->total_used_balance = $usedBalanceValue;
+                    $directAppointment->used_balance_applied = $usedBalanceAppliedForCheck;
+                    $directAppointment->save();
+                } else {
+                    $calculated_total = $final_discount + $paid_total + $new_payments_total;
+                    $compareAgainst = $required_amount;
+                    $usedBalanceAppliedForCheck = 0.0;
+                }
 
                 // See FullDiscountGuard — a discount covering the entire required_amount with no real
                 // payment anywhere is only allowed when DY365 itself shows some real payment activity
@@ -2343,10 +2368,10 @@ class NewDirectIntegrationController extends Controller
                     ]);
                 }
 
-                if (abs($calculated_total - $required_amount) > 0.01) {
+                if (abs($calculated_total - $compareAgainst) > 0.01) {
                     $directAppointment->update([
-                        'collect' => max(0, $required_amount - $paid_total - $final_discount),
-                        'total_price' => max(0, $required_amount - $final_discount),
+                        'collect' => max(0, $compareAgainst - $paid_total - $final_discount),
+                        'total_price' => max(0, $compareAgainst - $final_discount),
                         'required_amount' => $required_amount,
                         'status' => 'pending',
                     ]);
@@ -2355,7 +2380,7 @@ class NewDirectIntegrationController extends Controller
                         'status' => false,
                         'message' => 'The total of payments (new + paid) plus discount must equal the required amount.',
                         'details' => [
-                            'required_amount' => $required_amount,
+                            'required_amount' => $compareAgainst,
                             'discount' => $final_discount,
                             'new_payments' => $new_payments_total,
                             'already_paid' => $paid_total,
@@ -2550,10 +2575,15 @@ class NewDirectIntegrationController extends Controller
                     ->sum('price');
 
                 $final_discount = (float) ($directAppointment->discount ?? 0);
-                $required = (float) ($directAppointment->required_amount ?? 0);
+                // $compareAgainst (from the validation above, still in scope) — not a fresh
+                // $directAppointment->required_amount read — since it may already be DY365's TotalAmountSum
+                // rather than the already-netted required_amount for this same appointment (see the
+                // validation check above for why); otherwise this would mark a genuinely fully-settled
+                // appointment (discount+wallet covering TotalAmountSum) as still 'pending'.
+                $required = $compareAgainst;
 
-                $collect = max(0, $required - $final_discount - $paidSum);
-                $allPaid = abs(($paidSum + $final_discount) - $required) < 0.01;
+                $collect = max(0, $required - $final_discount - $paidSum - $usedBalanceAppliedForCheck);
+                $allPaid = abs(($paidSum + $final_discount + $usedBalanceAppliedForCheck) - $required) < 0.01;
 
                 $directAppointment->update([
                     'collect' => $collect,
