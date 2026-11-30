@@ -35,25 +35,28 @@ class PaymentCompletionDispatcher
         // then compared $remainingAfterDiscount against that inconsistent value instead — two numbers that
         // disagreed whenever discount and a sizeable used_balance were both involved, confirmed as a
         // genuine, real production mismatch (not a rounding issue).
-        $discountValue = (float) ($appointment->discount ?? 0);
         $rawRequiredAmount = (float) ($appointmentData['required_amount'] ?? 0);
         $paidAmountForBody = (float) ($appointmentData['PaidAmount'] ?? 0);
         $totalUsedBalance = abs((float) ($appointmentData['used_balance'] ?? 0));
         $localPaidTotal = (float) $appointment->payments()->where('status', 'paid')->sum('price');
 
-        // DY365's own RequiredAmount can already be pre-netted against used_balance internally
-        // (RequiredAmount = max(0, TotalAmountSum - UsedBalance)) — confirmed directly, the same rule
-        // already applied to sendPaymentLinks()'s own validation. When this is the case (TotalAmountSum >
-        // rawRequiredAmount), usedBalanceApplied — sent to DY365 as UsedBalance below — must be computed
-        // against the TRUE total (TotalAmountSum), not the already-netted value: confirmed live, DY365's
-        // own completion endpoint rejected a request with "Amount mismatch" (its own required_amount=0,
-        // calculated_amount=200) precisely because Discount+UsedBalance+PaidAmount summed to 200 against
-        // DY365's required_amount of 0, instead of against TotalAmountSum as DY365 itself expects.
-        $totalAmountSumForBase = (float) ($appointmentData['TotalAmountSum'] ?? 0);
-        $effectiveBase = $totalAmountSumForBase > $rawRequiredAmount ? $totalAmountSumForBase : $rawRequiredAmount;
+        // Discount, UsedBalance, and PaidAmount sent to DY365 below must sum to EXACTLY DY365's own
+        // rawRequiredAmount — never TotalAmountSum, and never the raw, uncapped local discount column.
+        // Confirmed directly, with a live, concrete counter-example: DY365 DOES count UsedBalance normally
+        // when rawRequiredAmount is still genuinely positive (required=500, discount=200, PaidAmount=100,
+        // UsedBalance=200 → sums to 500, accepted). But once rawRequiredAmount reaches 0 — DY365 has
+        // already, internally decided the wallet alone covers everything, before this call ever happens —
+        // it does not expect or accept an additional UsedBalance claim on top of that: a request sending
+        // the full, uncapped local discount (200) with UsedBalance computed against TotalAmountSum (259)
+        // was rejected with DY365's own "Amount mismatch" (its required_amount=0, calculated_amount=200 —
+        // Discount+PaidAmount alone, UsedBalance silently never counted at all in that case). Capping
+        // $discountValue at $rawRequiredAmount here — before it's used for usedBalanceApplied, for
+        // remainingAfterDiscount, and for the 'Discount' field in the body below — keeps all three
+        // consistent with what DY365 itself expects to receive.
+        $discountValue = min((float) ($appointment->discount ?? 0), $rawRequiredAmount);
 
         $usedBalanceApplied = app(RequiredAmountCalculator::class)->calculateUsedBalanceApplied(
-            $effectiveBase,
+            $rawRequiredAmount,
             $paidAmountForBody + $localPaidTotal,
             $totalUsedBalance,
             $discountValue
@@ -67,7 +70,7 @@ class PaymentCompletionDispatcher
         // usedBalanceApplied=1003.43 (fully covering everything) still left a stray 0.01 unaccounted for in
         // this formula alone, which (plus floating-point noise) exceeded the 0.01 threshold and triggered
         // no_paid_payments on a genuinely fully-settled appointment.
-        $remainingAfterDiscount = max(0, $effectiveBase - $discountValue - $localPaidTotal - $paidAmountForBody - $usedBalanceApplied);
+        $remainingAfterDiscount = max(0, $rawRequiredAmount - $discountValue - $localPaidTotal - $paidAmountForBody - $usedBalanceApplied);
 
         // Saved regardless of whether this call ends up actually completing the appointment — these two
         // values describe what DY365's own data looks like right now (the full balance available, and how
@@ -231,7 +234,7 @@ class PaymentCompletionDispatcher
                 'worker'            => $appointment->tech_id ?? null,
                 'SalesOrderId'      => $appointment->sales_order_id,
                 'BookId'            => $appointment->book_id,
-                'Discount'          => (float) ($appointment->discount ?? 0),
+                'Discount'          => $discountValue,
                 'PaidAmount'        => $paidAmountForBody,
                 'UsedBalance'       => $usedBalanceApplied ?? 0,
                 'SalesLines'        => $salesLines,
@@ -242,7 +245,7 @@ class PaymentCompletionDispatcher
 
         if (!empty($extraBody)) {
             $body = array_replace_recursive($body, $extraBody);
-            $body['_contract']['Discount'] = (float) ($appointment->discount ?? 0);
+            $body['_contract']['Discount'] = $discountValue;
         }
 
 
@@ -612,26 +615,26 @@ class PaymentCompletionDispatcher
         // compared against $rawRequiredAmount, never a separately flag-reduced value. Read-only here, same
         // as the rest of preCheck(): computed for the decisions below, never persisted (no markers written,
         // no command fired — this method only predicts dispatch()'s outcome, it never performs it).
-        $discountValue = (float) ($appointment->discount ?? 0);
         $rawRequiredAmount = (float) ($appointmentData['required_amount'] ?? 0);
         $paidAmountForBody = (float) ($appointmentData['PaidAmount'] ?? 0);
         $totalUsedBalance = abs((float) ($appointmentData['used_balance'] ?? 0));
         $localPaidTotal = (float) $appointment->payments()->where('status', 'paid')->sum('price');
 
-        // Same reasoning as dispatch()'s own $effectiveBase — kept in sync for the same reason the rest of
-        // this method already is: DY365's own RequiredAmount can already be pre-netted against used_balance
-        // internally, confirmed live via a genuine "Amount mismatch" from DY365's own completion endpoint.
-        $totalAmountSumForBase = (float) ($appointmentData['TotalAmountSum'] ?? 0);
-        $effectiveBase = $totalAmountSumForBase > $rawRequiredAmount ? $totalAmountSumForBase : $rawRequiredAmount;
+        // Same reasoning as dispatch()'s own $discountValue cap — kept in sync for the same reason the rest
+        // of this method already is: Discount/UsedBalance/PaidAmount sent to DY365 must sum to EXACTLY
+        // rawRequiredAmount, never TotalAmountSum — confirmed live, with a concrete counter-example, that
+        // DY365 does not accept an additional UsedBalance claim once its own rawRequiredAmount has already
+        // reached 0 (see dispatch()'s own docblock for the full reasoning).
+        $discountValue = min((float) ($appointment->discount ?? 0), $rawRequiredAmount);
 
         $usedBalanceApplied = app(RequiredAmountCalculator::class)->calculateUsedBalanceApplied(
-            $effectiveBase,
+            $rawRequiredAmount,
             $paidAmountForBody + $localPaidTotal,
             $totalUsedBalance,
             $discountValue
         );
 
-        $remainingAfterDiscount = max(0, $effectiveBase - $discountValue - $localPaidTotal - $paidAmountForBody - $usedBalanceApplied);
+        $remainingAfterDiscount = max(0, $rawRequiredAmount - $discountValue - $localPaidTotal - $paidAmountForBody - $usedBalanceApplied);
 
         $serialPayload   = $this->buildSalesLinesSerial($appointmentData);
 
@@ -754,7 +757,7 @@ class PaymentCompletionDispatcher
                 'SalesOrderId'      => $appointment->sales_order_id,
                 'BookId'            => $appointment->book_id,
                 'UsedBalance'       => $usedBalanceApplied,
-                'Discount'          => (float) ($appointment->discount ?? 0),
+                'Discount'          => $discountValue,
                 'SalesLines'        => $salesLines,
                 'InstalltionStatus' => $installmentStatus,
             ], $serialPayload),
