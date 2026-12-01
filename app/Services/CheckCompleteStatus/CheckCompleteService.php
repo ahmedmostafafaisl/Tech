@@ -71,17 +71,7 @@ class CheckCompleteService
             ->where('status', 'paid')
             ->sum('price');
 
-        // Discount/UsedBalance/PaidAmount sent to DY365 (in the body this validates) must sum to EXACTLY
-        // DY365's own rawRequiredAmount — never TotalAmountSum. Confirmed directly, with a concrete
-        // counter-example: DY365 DOES count UsedBalance normally when rawRequiredAmount is still genuinely
-        // positive (required=500, discount=200, PaidAmount=100, UsedBalance=200 → sums to 500, accepted).
-        // But once rawRequiredAmount reaches 0 — DY365 has already, internally decided the wallet alone
-        // covers everything, before this call ever happens — it does not expect or accept an additional
-        // UsedBalance claim on top of that: a request sending the full, uncapped local discount with
-        // UsedBalance computed against TotalAmountSum was rejected with DY365's own "Amount mismatch" (its
-        // required_amount=0, calculated_amount=200 — Discount+PaidAmount alone, UsedBalance silently never
-        // counted at all in that case). Capping $discount at $rawRequiredAmount here keeps this check
-        // consistent with what PaymentCompletionDispatcher::dispatch()/preCheck() now actually send.
+
         $discount = min((float) ($directAppointment->discount ?? 0), $rawRequiredAmount);
 
         if ($newCalculationActive) {
@@ -95,10 +85,7 @@ class CheckCompleteService
             $total = $paid + $discount;
         }
 
-        // Comparing as exact integer cents (round(x * 100)), not raw floats — summing several
-        // separately-computed floats can still accumulate a tiny binary floating-point error even once the
-        // underlying amounts genuinely match exactly, and integer arithmetic has no such representation
-        // error at all.
+        // Comparing as exact integer cents (round(x * 100)), not raw floats —
         if ((int) round($rawRequiredAmount * 100) !== (int) round($total * 100)) {
             return [
                 'ok'       => false,
@@ -112,16 +99,6 @@ class CheckCompleteService
     }
 
 
-    /**
-     * The single, consolidated technician-ownership check. This used to exist as three near-identical
-     * copies (authorizeTechOrFail, authorizeTechOrFail_new, authorizeTechOrFail2) with different comparison
-     * strictness, used inconsistently across controllers — a maintenance risk, since a future fix made to
-     * one could easily be missed in the others. This is now the only one, using the strictest of the three
-     * comparisons (explicit empty-string guard + strict string equality), which is a pure safety
-     * improvement over the original loose `!=`: every $worker/tech_id pair that was correctly authorized
-     * before still is (both are always plain numeric-looking id values in practice), and nothing that
-     * previously passed only because of a `!=` type-juggling edge case can slip through silently now.
-     */
     public function authorizeTechOrFail($worker, $comment = null): void
     {
         $user = auth()->user();

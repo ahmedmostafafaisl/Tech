@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use App\Services\Payment\TechnicianSendCooldown;
 use App\Services\Payment\PaymentCompletionValidator;
+use App\Http\Controllers\Api\NewDirectIntegrationController;
 
 class CompleteSuccessPaymentsCommand extends Command
 {
@@ -166,6 +167,44 @@ class CompleteSuccessPaymentsCommand extends Command
 
             $calculatedAmount = $totalAmount + $discount + $paidAmount + $usedBalance;
             $requiredAmount   = (float) ($appointment->dy_required_amount ?? 0);
+
+            /**
+             * 🔵 Step 2: Verification/diagnostic only — logs the LIVE DY365 status, required_amount,
+             * PaidAmount, and used_balance, alongside whether new_required_amount_calculation_active is on.
+             * Deliberately read-only: nothing here feeds into $calculatedAmount/$requiredAmount above, or
+             * into the amount_mismatch decision below — reusing this fresh fetch to ALSO recompute the
+             * comparison itself is exactly the bug Step 1 was just fixed to remove (a second, independent
+             * formula applied to a second, later DY365 snapshot, disagreeing with the body dispatch() had
+             * already built and validated). This exists purely so a live appointment's actual DY365 state at
+             * the moment this command runs is visible in the logs, without it ever being able to change the
+             * outcome.
+             */
+            try {
+                $liveAppointment = app(NewDirectIntegrationController::class)
+                    ->refSingleAppointmentByBookId($bookId);
+
+                if ($liveAppointment instanceof \Illuminate\Http\JsonResponse) {
+                    $liveAppointment = $liveAppointment->getData(true);
+                }
+
+                Log::info('Live DY365 snapshot at command execution time (diagnostic only)', [
+                    'appointment_id' => $appointmentId,
+                    'book_id' => $bookId,
+                    'live_status' => $liveAppointment['Status'] ?? null,
+                    'live_required_amount' => $liveAppointment['required_amount'] ?? null,
+                    'live_paid_amount' => $liveAppointment['PaidAmount'] ?? null,
+                    'live_used_balance' => $liveAppointment['used_balance'] ?? null,
+                    'new_required_amount_calculation_active' => \App\Models\Setting::isActive('new_required_amount_calculation_active'),
+                    'snapshot_dy_required_amount' => $requiredAmount,
+                    'snapshot_calculated_amount' => $calculatedAmount,
+                ]);
+            } catch (\Throwable $e) {
+                // Never let a diagnostic-only fetch block or alter the actual completion attempt.
+                Log::warning('Live DY365 diagnostic fetch failed (non-fatal, does not affect this command)', [
+                    'appointment_id' => $appointmentId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
 
             /**
              * 🟠 Step 3: Amount mismatch
