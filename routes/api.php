@@ -374,6 +374,10 @@ Route::middleware(['auth:sanctum', 'role:super_admin|admin'])->prefix('dy365')->
     Route::get('/tech/appointments', [DyController::class, 'getTechnicianAppointments']);
     Route::get('/warehouses/stock', [DyController::class, 'getWarehouseStock']);
     Route::get('/tech/change-status-requests', [DyController::class, 'getTechnicianChangeStatusRequests']);
+    // Mirrors `php artisan dy:environment` — admin-only, same group/role as everything else above, given
+    // this controls which DY365 base URL the entire application talks to.
+    Route::get('/environments', [DyController::class, 'getDyEnvironments']);
+    Route::post('/environments/{id}/switch', [DyController::class, 'switchDyEnvironment']);
 });
 
 // dy365 routes — technician-facing (authorized per-request inside each method) and other sync jobs not

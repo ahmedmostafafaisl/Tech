@@ -10,6 +10,7 @@ use App\Http\Requests\Product\AddBundleProductsToAppointmentRequest;
 use App\Http\Requests\Product\GetProductsRequest;
 use App\Models\Appointment;
 use App\Models\AppointmentBundle;
+use App\Models\DyEnvironment;
 use App\Models\DyPaymentLink;
 use App\Models\ShortLink;
 use App\Models\User;
@@ -1343,6 +1344,47 @@ class DyController extends Controller
             'status' => true,
             'message' => 'Call list score updated successfully',
             'data' => $response
+        ]);
+    }
+
+    /**
+     * GET /dy365/environments
+     * Mirrors `php artisan dy:environment` (no argument) — lists every configured DY365 base URL and marks
+     * which one is currently the default. Read-only.
+     */
+    public function getDyEnvironments()
+    {
+        $environments = DyEnvironment::orderBy('id')->get();
+
+        return response()->json([
+            'status' => true,
+            'data' => $environments,
+        ]);
+    }
+
+    /**
+     * POST /dy365/environments/{id}/switch
+     * Mirrors `php artisan dy:environment {id}` — switches which DY365 base URL the whole application
+     * talks to. Admin-only (role:super_admin|admin, same as the rest of this group) given the stakes:
+     * every DY365 call the app makes, for every user, is affected the instant this runs.
+     */
+    public function switchDyEnvironment(int $id)
+    {
+        $environment = DyEnvironment::find($id);
+
+        if (!$environment) {
+            return response()->json([
+                'status' => false,
+                'message' => "No DyEnvironment found with id {$id}.",
+            ], 404);
+        }
+
+        DyEnvironment::switchTo($id);
+
+        return response()->json([
+            'status' => true,
+            'message' => "Switched default DY365 environment to: {$environment->name} ({$environment->url})",
+            'data' => $environment->fresh(),
         ]);
     }
 }
