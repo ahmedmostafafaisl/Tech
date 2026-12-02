@@ -36,6 +36,7 @@ use App\Http\Controllers\Api\Payment\TamaraWebhookManagementController;
 use App\Http\Controllers\Api\Pdf\Invoice2Controller;
 use App\Http\Controllers\Api\Service\ServiceController;
 use App\Http\Controllers\Api\Settings\DefaultOtpAllowlistController;
+use App\Http\Controllers\Api\Settings\DefaultOtpSettingsController;
 use App\Http\Controllers\Api\Settings\InvoiceSettingController;
 use App\Http\Controllers\Api\Settings\SettingController;
 use App\Http\Controllers\Api\System\SystemHealthController;
@@ -1013,7 +1014,14 @@ Route::middleware('auth:sanctum')->group(function () {
 Route::middleware('auth:sanctum')->prefix('settings')->group(function () {
     Route::get('/appointment-cooldown', [SettingController::class, 'index']);
     Route::put('/appointment-cooldown', [SettingController::class, 'updateCooldown']);
-    Route::middleware('role:super_admin')->post('/otp-default/phones', [DefaultOtpAllowlistController::class, 'store']);
+    Route::middleware('role:super_admin')->group(function () {
+        Route::get('/otp-default', [DefaultOtpSettingsController::class, 'show']);
+        Route::put('/otp-default/switch', [DefaultOtpSettingsController::class, 'updateSwitch']);
+        Route::put('/otp-default/code', [DefaultOtpSettingsController::class, 'updateCode']);
+        Route::post('/otp-default/phones', [DefaultOtpAllowlistController::class, 'store']);
+        Route::delete('/otp-default/phones', [DefaultOtpSettingsController::class, 'removePhones']);
+        Route::put('/otp-default/apply-to-all', [DefaultOtpSettingsController::class, 'updateApplyToAll']);
+    });
     // Tech
     Route::get('/transfer-orders/technician-to-technician/status', [SettingController::class, 'technicianToTechnicianStatus']);
     Route::put('/transfer-orders/technician-to-technician/status', [SettingController::class, 'updateTechnicianToTechnicianStatus']);
