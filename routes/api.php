@@ -28,6 +28,7 @@ use App\Http\Controllers\Api\NewDirectIntegrationController;
 use App\Http\Controllers\Api\Notification\NotificationController;
 use App\Http\Controllers\Api\Payment\AlinmaPayController;
 use App\Http\Controllers\Api\Payment\ClickPayController;
+use App\Http\Controllers\Api\Payment\DirectAppointmentPaymentController;
 use App\Http\Controllers\Api\Payment\TabbyPaymentController;
 use App\Http\Controllers\Api\Payment\TabbyWebhookController;
 use App\Http\Controllers\Api\Payment\TamaraPaymentController;
@@ -1090,6 +1091,11 @@ Route::middleware('auth:sanctum')->prefix('appointment-transactions')->group(fun
     Route::put('/serials/{serialId}', [AppointmentTransactionController::class, 'updateSerial']);
     Route::delete('/serials/{serialId}', [AppointmentTransactionController::class, 'destroySerial']);
 });
+
+// Admin correction of a single direct_appointment_payments row (status, price, gateway identifiers, ...).
+// Same permission as the other payment-mutating routes (e.g. clickpay/refund): 'update payments'.
+Route::middleware(['auth:sanctum', 'can:update payments'])
+    ->put('/direct-appointment-payments/{directAppointmentPayment}', [DirectAppointmentPaymentController::class, 'update']);
 
 // get products and bundle products
 Route::middleware('auth:sanctum')->prefix('dy365')->group(function () {
