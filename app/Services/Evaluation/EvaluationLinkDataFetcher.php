@@ -43,7 +43,10 @@ class EvaluationLinkDataFetcher
             'OrderTypeId'         => $data['OrderTypeId'] ?? null,
             'book_id'             => $bookId,
             'tech_user_name'      => $techUserName,
-
+            // ✅ 'region' passed through raw alongside 'district' — kept separate rather than already
+            // resolved here, so EvaluationLinkResolver::buildWithEncryptedData() is the one place that
+            // decides Region-over-District-over-"not found" (its own payload still has a single
+            // 'district' key; see that method for the fallback).
             'region'              => $data['Region'] ?? null,
             'district'            => $data['District'] ?? null,
             'customer_phone'      => $data['CustomerPhoneNumber'] ?? null,
