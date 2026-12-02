@@ -25,7 +25,7 @@ class EvaluationLinkDataFetcher
      * complete_v2_calling here is a plain date/time string (e.g. "2026-11-10 14:30:00") — see
      * extractCompletionDateTime() for how the local marker's "{state}:" prefix is stripped from it.
      *
-     * @return array{OrderTypeId: ?string, book_id: string, tech_user_name: ?string, district: ?string, customer_phone: ?string, complete_v2_calling: string}
+     * @return array{OrderTypeId: ?string, book_id: string, tech_user_name: ?string, region: ?string, district: ?string, customer_phone: ?string, complete_v2_calling: string}
      */
     public function fetchForBookId(string $bookId): array
     {
@@ -43,6 +43,8 @@ class EvaluationLinkDataFetcher
             'OrderTypeId'         => $data['OrderTypeId'] ?? null,
             'book_id'             => $bookId,
             'tech_user_name'      => $techUserName,
+
+            'region'              => $data['Region'] ?? null,
             'district'            => $data['District'] ?? null,
             'customer_phone'      => $data['CustomerPhoneNumber'] ?? null,
             'complete_date_time' => $this->extractCompletionDateTime($completeV2Calling),

@@ -70,14 +70,19 @@ class EvaluationLinkResolver
      * also decode an evaluation link, or vice versa. The recipient can't read or tamper with the data from
      * the link alone; only this same app, with the same key, can decode it back (see decodeData()).
      *
-     * $data keys: OrderTypeId, book_id, tech_user_name, district, customer_phone, complete_date_time — pass
-     * whatever EvaluationLinkDataFetcher::fetchForBookId() already returned for this appointment; missing
-     * keys are simply encoded as null (or now(), for the date), nothing here requires all six to be present.
+     * $data keys: OrderTypeId, book_id, tech_user_name, region, district, customer_phone,
+     * complete_date_time — pass whatever EvaluationLinkDataFetcher::fetchForBookId() already returned for
+     * this appointment; missing keys are simply encoded as null (or now(), for the date; or "not found", for
+     * the location — see below), nothing here requires all of them to be present.
      * Note complete_date_time (the fetcher's key) vs complete_v2_calling (this payload's own field name) —
      * they're deliberately different: the fetcher's key names what it does (extracts a date/time), while
      * this field keeps the original DirectAppointment column's name for anyone already parsing a decrypted
      * link. Renaming either one without updating the other here breaks this silently — the mismatched value
      * is simply missing, so the null-coalesce falls through to now() with no error raised anywhere.
+     *
+     * The payload's 'district' field is resolved Region-first: the appointment's Region when it's present
+     * and non-blank, else its District when that's present and non-blank, else the literal string
+     * "not found" — never null, so a decoded link always has a real value to show for location.
      */
     public static function buildWithEncryptedData(?string $orderType, array $data): string
     {
@@ -85,7 +90,7 @@ class EvaluationLinkResolver
             'OrderTypeId'         => $data['OrderTypeId'] ?? null,
             'book_id'             => $data['book_id'] ?? null,
             'tech_user_name'      => $data['tech_user_name'] ?? null,
-            'district'            => $data['district'] ?? null,
+            'district'            => self::resolveLocation($data['region'] ?? null, $data['district'] ?? null),
             'customer_phone'      => $data['customer_phone'] ?? null,
             'complete_v2_calling' => $data['c_date_time'] ?? now()->toDateString(),
         ];
@@ -93,6 +98,22 @@ class EvaluationLinkResolver
         $encrypted = self::encrypter()->encrypt(json_encode($payload));
 
         return self::resolve($orderType) . '?data=' . urlencode($encrypted);
+    }
+
+    /** Region, else District, else "not found" — blank strings count as missing, same as null. */
+    private static function resolveLocation(mixed $region, mixed $district): string
+    {
+        $region = trim((string) $region);
+        if ($region !== '') {
+            return $region;
+        }
+
+        $district = trim((string) $district);
+        if ($district !== '') {
+            return $district;
+        }
+
+        return 'not found';
     }
 
     /**
