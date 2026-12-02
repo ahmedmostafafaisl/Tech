@@ -435,12 +435,27 @@ class PaymentCompletionDispatcher
         $totalAmountSum = (float) ($appointmentData['TotalAmountSum'] ?? 0);
         $logService = app(\App\Services\Logs\TechnicianAppointmentLogService::class);
 
+        // ✅ Same discount-aware adjustment already applied in sendPaymentLinks()'s own
+        // copy of this check: total_sum_validation is evaluated against the goods subtotal
+        // AFTER discount, not the raw DY365 TotalAmountSum. $appointmentData never carries
+        // a Discount field (refSingleAppointmentByBookId() doesn't return one), so this
+        // reads the appointment's own local discount column directly — same source
+        // sendPaymentLinks() uses (uncapped; this is a threshold check, not the
+        // DY365-payload cap used elsewhere in this class for $discountValue).
+        // A discount that drops the customer's actual, effective spend below the $500
+        // threshold means a delivery fee (fes-transportation) is now required, the same
+        // as if the goods had genuinely been priced that low from the start. Discount
+        // only ever reduces the subtotal (never below 0), so this cannot turn a
+        // genuinely-required fee into an unexpected one — only the other direction.
+        $discount = (float) ($appointment->discount ?? 0);
+        $totalAmountSumAfterDiscount = max(0, $totalAmountSum - $discount);
+
         // ✅ Delivery-fee rule — see DeliveryFeeThreshold: the goods subtotal EXCLUDES the
         // delivery-fee line itself (and the tech-visit price), same as the controller-side
         // check in sendPaymentLinks()/completeAppointment(). Comparing the raw
         // TotalAmountSum made goods of 465–499 impossible to satisfy.
-        $adjustedTotalAmountSum = \App\Services\Payment\DeliveryFeeThreshold::subtotal($totalAmountSum, $salesLines);
-        $deliveryFeeViolation   = \App\Services\Payment\DeliveryFeeThreshold::violation($totalAmountSum, $salesLines);
+        $adjustedTotalAmountSum = \App\Services\Payment\DeliveryFeeThreshold::subtotal($totalAmountSumAfterDiscount, $salesLines);
+        $deliveryFeeViolation   = \App\Services\Payment\DeliveryFeeThreshold::violation($totalAmountSumAfterDiscount, $salesLines);
 
         if ($deliveryFeeViolation === \App\Services\Payment\DeliveryFeeThreshold::MISSING) {
             $logService->validationFailed(
@@ -452,6 +467,8 @@ class PaymentCompletionDispatcher
                 responsePayload: [
                     'order_type_id'    => $orderType,
                     'total_amount_sum' => $totalAmountSum,
+                    'discount' => $discount,
+                    'total_amount_sum_after_discount' => $totalAmountSumAfterDiscount,
                     'adjusted_total_amount_sum' => $adjustedTotalAmountSum,
                 ],
             );
@@ -471,6 +488,8 @@ class PaymentCompletionDispatcher
                 responsePayload: [
                     'order_type_id'    => $orderType,
                     'total_amount_sum' => $totalAmountSum,
+                    'discount' => $discount,
+                    'total_amount_sum_after_discount' => $totalAmountSumAfterDiscount,
                     'adjusted_total_amount_sum' => $adjustedTotalAmountSum,
                 ],
             );
