@@ -58,5 +58,10 @@ class SettingSeeder extends Seeder
         Setting::firstOrCreate(['key' => 'invoice_use_new_template'], ['value' => 'false']);
         Setting::firstOrCreate(['key' => 'invoice_whatsapp_use_template'], ['value' => 'false']);
         Setting::firstOrCreate(['key' => 'new_invoice_whatsapp_active'], ['value' => 'true']);
+
+        // Minimum app version required by auth/verify-pin (UserController::verifyPinCode). firstOrCreate so
+        // re-running this seeder never resets a value an admin has since changed via
+        // PUT /settings/update_version. Preserves the value previously hardcoded in the controller.
+        Setting::firstOrCreate(['key' => 'update_version'], ['value' => '1.4.0']);
     }
 }

@@ -11,6 +11,7 @@ use App\Http\Requests\User\UpdateUserRequest;
 use App\Http\Requests\User\UpdateUserStatusRequest;
 use App\Http\Requests\User\VerifyPinCodeRequest;
 use App\Http\Resources\User\UserResource;
+use App\Models\Setting;
 use App\Repositories\Interfaces\UserRepositoryInterface;
 use App\Services\TaqnyatSmsService;
 use Illuminate\Foundation\Auth\User;
@@ -119,7 +120,12 @@ class UserController extends Controller
 
     public function verifyPinCode(VerifyPinCodeRequest $request)
     {
-        if ($request->update_version != '1.4.0') {
+        // ✅ Required version now comes from Settings (key: 'update_version'), not hardcoded — change it via
+        // the generic settings API (PUT /settings/update_version {"value":"1.5.0"}) without a deploy.
+        // Default '1.4.0' preserves current behaviour for as long as the setting hasn't been created yet.
+        $requiredVersion = (string) Setting::get('update_version', '1.4.0');
+
+        if ($request->update_version != $requiredVersion) {
             return $this->setCode(404)
                 ->setNeedUpdate(true)
                 ->setMaintenanceMode(false)
@@ -138,7 +144,7 @@ class UserController extends Controller
         $response = $this->userRepository->verifyPinCode($user, $request->pin_code, $authenticated);
 
         $data = $response->getData(true); // Convert JSON response to array
-        $data['need_update'] = $request->update_version != '1.4.0';
+        $data['need_update'] = $request->update_version != $requiredVersion;
         $data['maintenance_mode'] = false;
         $response->setData($data);
 
