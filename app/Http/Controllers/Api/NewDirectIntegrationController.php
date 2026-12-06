@@ -2059,17 +2059,9 @@ class NewDirectIntegrationController extends Controller
             return $stockCheck; // returns the 400 error response
         }
 
-        // 0b) Cooldown: don't send to Dynamics until 15 minutes have
-        // passed since the technician's previous appointment was sent —
-        // unless the most recent one IS this same appointment.
-        $cooldownRemaining = $this->getRemainingCooldownMinutes($tech_id, $book_id);
-        if (!(is_null($cooldownRemaining) || $cooldownRemaining === 0)) {
-            return response()->json([
-                'status'  => false,
-                'message' => 'Please wait before sending another appointment to Dynamics.',
-                'timer'   => $cooldownRemaining,
-            ], 429);
-        }
+        // 0b) No appointment_cooldown_minutes check here (by request): sending payment links is never
+        // blocked by the technician's cooldown. The actual send to DY365 is still guarded — completion
+        // endpoints refuse while the cooldown runs, and CompleteSuccessPaymentsCommand waits it out.
 
         // 1) authorize technician
         try {
