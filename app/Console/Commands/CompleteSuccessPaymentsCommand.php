@@ -209,7 +209,9 @@ class CompleteSuccessPaymentsCommand extends Command
             /**
              * 🟠 Step 3: Amount mismatch
              */
-            if (abs($calculatedAmount - $requiredAmount) > 0.01) {
+            // Same rule as CheckCompleteService::checkPayments() (whole halalas, 1-halala tolerance), so the
+            // pre-check and this command can never disagree because of float noise — see AmountMatch.
+            if (!\App\Services\Payment\AmountMatch::equals($calculatedAmount, $requiredAmount)) {
                 $collect = $requiredAmount - $calculatedAmount;
 
                 CompleteIssue::create([

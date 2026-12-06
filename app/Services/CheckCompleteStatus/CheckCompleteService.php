@@ -86,7 +86,8 @@ class CheckCompleteService
         }
 
         // Comparing as exact integer cents (round(x * 100)), not raw floats —
-        if ((int) round($rawRequiredAmount * 100) !== (int) round($total * 100)) {
+        // 1-halala tolerance for DY365's own rounding (RequiredAmount 719.09 vs PaidAmount 719.10) — see AmountMatch.
+        if (!\App\Services\Payment\AmountMatch::equals($rawRequiredAmount, $total)) {
             return [
                 'ok'       => false,
                 'reason'   => 'amount_mismatch',
