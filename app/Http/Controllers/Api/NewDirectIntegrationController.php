@@ -4501,11 +4501,7 @@ class NewDirectIntegrationController extends Controller
                     'check' => $check,
                 ]);
 
-                return response()->json([
-                    'status' => 'error',
-                    'message' => 'Appointment is not eligible for submission.',
-                    'reason' => $check['reason'] ?? 'unknown',
-                ], 422);
+                return response()->json(\App\Services\Payment\AppointmentEligibilityMessage::body($check), 422);
             }
 
             // ── Update appointment notes only ─────────────────────────────────────

@@ -95,10 +95,10 @@ class AppointmentFormSubmissionController extends Controller
                         'check'          => $check,
                     ]);
 
-                    return response()->json([
-                        'message' => 'Appointment is not eligible for submission.',
-                        'reason'  => $check['reason'] ?? 'unknown',
-                    ], 422);
+                    return response()->json(
+                        \App\Services\Payment\AppointmentEligibilityMessage::body($check, withStatus: false),
+                        422
+                    );
                 }
             }
 
