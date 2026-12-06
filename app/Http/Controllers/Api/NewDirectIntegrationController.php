@@ -2517,17 +2517,15 @@ class NewDirectIntegrationController extends Controller
                     }
 
                     // A reference_id reused from an earlier UNPAID payment (any date) is allowed — the earlier
-                    // row is moved to direct_appointment_payment_archives first, both to avoid two rows for one
-                    // reference and because the (book_id, payment_type, reference_id) unique index would
+                    // row is marked failed with the note "updated by new tech payment" and its reference_id is
+                    // tagged "<ref>-old-<id>", since the (book_id, payment_type, reference_id) unique index would
                     // otherwise reject this insert. Paid ones never get here: SendPaymentLinksRequest rejects
                     // them. Runs inside this method's DB::transaction, so a failure below rolls it back too.
                     if ($inputRef) {
-                        \App\Services\Payment\DuplicatePaymentReference::archiveUnpaid(
+                        \App\Services\Payment\DuplicatePaymentReference::supersedeUnpaid(
                             (string) $book_id,
                             $paymentType,
-                            (string) $reference_id,
-                            $tech_id ? (string) $tech_id : null,
-                            auth()->id()
+                            (string) $reference_id
                         );
                     }
 

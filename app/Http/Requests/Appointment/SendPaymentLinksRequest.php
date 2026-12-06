@@ -220,9 +220,8 @@ class SendPaymentLinksRequest extends FormRequest
 
                 // ── 2b) Duplicate against existing DB records ──────────────────
                 // Only an earlier PAID payment blocks the reference. An earlier unpaid one (pending,
-                // reversed, refunded, failed) on any date is allowed: sendPaymentLinks() moves it to
-                // direct_appointment_payment_archives before inserting the new one. See
-                // DuplicatePaymentReference.
+                // reversed, refunded, failed) on any date is allowed: sendPaymentLinks() marks it failed
+                // ("updated by new tech payment") before inserting the new one. See DuplicatePaymentReference.
                 $paidConflict = DuplicatePaymentReference::findPaidConflict($bookId, $paymentType, $referenceId);
 
                 if ($paidConflict) {
