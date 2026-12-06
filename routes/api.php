@@ -830,6 +830,9 @@ Route::match(['get', 'post'], '/integration/alinmapay/callback', [AlinmaPayContr
 Route::get('integration/alinmapay/payment-details', [AlinmaPayController::class, 'getPaymentDetails']);
 Route::get('integration/alinmapay/sync-payment-status', [AlinmaPayController::class, 'syncPaymentStatus']);
 
+// One sync endpoint for every gateway: { payment_type, reference_id, payment_id } -> that gateway's own sync service.
+Route::middleware('auth:sanctum')->post('integration/payments/sync', [\App\Http\Controllers\Api\Payment\PaymentSyncController::class, 'sync']);
+
 Route::get('/invoice', function (Request $request) {
     return view('Invoice.invoice');
 });
