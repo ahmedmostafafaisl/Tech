@@ -4,6 +4,7 @@ namespace App\Http\Requests\Appointment;
 
 use Illuminate\Foundation\Http\FormRequest;
 use App\Models\DirectAppointmentPayment;
+use App\Services\Payment\DuplicatePaymentReference;
 
 class SendPaymentLinksRequest extends FormRequest
 {
@@ -194,7 +195,10 @@ class SendPaymentLinksRequest extends FormRequest
 
             foreach ($this->input('payments', []) as $index => $payment) {
                 $referenceId = $payment['reference_id'] ?? null;
-                $paymentType = $payment['payment_type'] ?? null;
+                // Normalised (TABBY -> TABI, ...) so it matches what sendPaymentLinks() actually stores.
+                $paymentType = !empty($payment['payment_type'])
+                    ? DuplicatePaymentReference::normalizeType($payment['payment_type'])
+                    : null;
 
                 // Skip if no reference_id — auto-generated ones are always unique
                 if (!$referenceId || !$paymentType) {
@@ -215,16 +219,17 @@ class SendPaymentLinksRequest extends FormRequest
                 $seenInRequest[$requestKey] = true;
 
                 // ── 2b) Duplicate against existing DB records ──────────────────
-                $exists = DirectAppointmentPayment::where('book_id', $bookId)
-                    ->where('payment_type', $paymentType)
-                    ->where('reference_id', $referenceId)
-                    ->where('status', '!=', 'failed') // allow retry of failed payments
-                    ->exists();
+                // Only an earlier PAID payment blocks the reference. An earlier unpaid one (pending,
+                // reversed, refunded, failed) on any date is allowed: sendPaymentLinks() moves it to
+                // direct_appointment_payment_archives before inserting the new one. See
+                // DuplicatePaymentReference.
+                $paidConflict = DuplicatePaymentReference::findPaidConflict($bookId, $paymentType, $referenceId);
 
-                if ($exists) {
+                if ($paidConflict) {
                     $validator->errors()->add(
                         "payments.$index.reference_id",
-                        "Reference ID '{$referenceId}' has already been used for payment type '{$paymentType}' on booking '{$bookId}'."
+                        "Reference ID '{$referenceId}' has already been paid for payment type '{$paymentType}' on booking '{$bookId}'"
+                            . " (" . optional($paidConflict->created_at)->toDateString() . ")."
                     );
                 }
             }
