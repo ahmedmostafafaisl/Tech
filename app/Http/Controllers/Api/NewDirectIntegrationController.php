@@ -2328,9 +2328,18 @@ class NewDirectIntegrationController extends Controller
                 // send-completion/dispatch() calculation keeps its existing, required_amount-based logic
                 // unchanged.
                 if ($totalAmountSum > $required_amount) {
-                    $remainingBeforeWallet = max(0, $totalAmountSum - $final_discount - $paid_total - $new_payments_total);
+                    // DY365's own PaidAmount (already settled — e.g. the Tamara part of APP001764349:
+                    // TotalAmountSum 909.11, PaidAmount 809.11, new POS 100) also counts here, applied before
+                    // the new payments and capped at what's still owed, so an overpaid PaidAmount can't make an
+                    // unneeded new payment look valid. Leaving it out compared 100 against 909.11 and rejected
+                    // a correct payment.
+                    $dyPaidAppliedForCheck = min(
+                        max(0.0, $paidAmountValue),
+                        max(0.0, $totalAmountSum - $final_discount - $paid_total)
+                    );
+                    $remainingBeforeWallet = max(0, $totalAmountSum - $final_discount - $paid_total - $dyPaidAppliedForCheck - $new_payments_total);
                     $usedBalanceAppliedForCheck = min($usedBalanceValue, $remainingBeforeWallet);
-                    $calculated_total = $final_discount + $paid_total + $new_payments_total + $usedBalanceAppliedForCheck;
+                    $calculated_total = $final_discount + $paid_total + $dyPaidAppliedForCheck + $new_payments_total + $usedBalanceAppliedForCheck;
                     $compareAgainst = $totalAmountSum;
 
                     $directAppointment->total_used_balance = $usedBalanceValue;
@@ -2360,7 +2369,8 @@ class NewDirectIntegrationController extends Controller
                     ]);
                 }
 
-                if (abs($calculated_total - $compareAgainst) > 0.01) {
+                // Same 1-halala rule as the completion checks (AmountMatch), not a float comparison.
+                if (!\App\Services\Payment\AmountMatch::equals($calculated_total, $compareAgainst)) {
                     $directAppointment->update([
                         'collect' => max(0, $compareAgainst - $paid_total - $final_discount),
                         'total_price' => max(0, $compareAgainst - $final_discount),
@@ -2376,6 +2386,8 @@ class NewDirectIntegrationController extends Controller
                             'discount' => $final_discount,
                             'new_payments' => $new_payments_total,
                             'already_paid' => $paid_total,
+                            'dy_paid_amount' => $paidAmountValue,
+                            'used_balance' => $usedBalanceValue,
                             'calculated' => $calculated_total,
                         ],
                     ];
