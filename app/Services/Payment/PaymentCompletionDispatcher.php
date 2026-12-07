@@ -55,12 +55,18 @@ class PaymentCompletionDispatcher
         // consistent with what DY365 itself expects to receive.
         $discountValue = min((float) ($appointment->discount ?? 0), $rawRequiredAmount);
 
-        $usedBalanceApplied = app(RequiredAmountCalculator::class)->calculateUsedBalanceApplied(
+        // Only the part of DY365's PaidAmount this appointment actually needs is applied (and sent back to
+        // DY365 as PaidAmount); anything beyond the required amount is overpaid — see PaidAmountApplication.
+        $paidApplication = \App\Services\Payment\PaidAmountApplication::compute(
             $rawRequiredAmount,
-            $paidAmountForBody + $localPaidTotal,
-            $totalUsedBalance,
-            $discountValue
+            $discountValue,
+            $localPaidTotal,
+            $paidAmountForBody,
+            $totalUsedBalance
         );
+        $appliedPaidAmount = $paidApplication['applied_paid_amount'];
+        $overpaidAmount = $paidApplication['overpaid_amount'];
+        $usedBalanceApplied = $paidApplication['used_balance_applied'];
 
         // localPaidTotal and paidAmountForBody subtracted here directly, not just relied on indirectly
         // through usedBalanceApplied's own internal calculation — usedBalanceApplied only correctly
@@ -70,7 +76,7 @@ class PaymentCompletionDispatcher
         // usedBalanceApplied=1003.43 (fully covering everything) still left a stray 0.01 unaccounted for in
         // this formula alone, which (plus floating-point noise) exceeded the 0.01 threshold and triggered
         // no_paid_payments on a genuinely fully-settled appointment.
-        $remainingAfterDiscount = max(0, $rawRequiredAmount - $discountValue - $localPaidTotal - $paidAmountForBody - $usedBalanceApplied);
+        $remainingAfterDiscount = max(0, $rawRequiredAmount - $discountValue - $localPaidTotal - $appliedPaidAmount - $usedBalanceApplied);
 
         // Saved regardless of whether this call ends up actually completing the appointment — these two
         // values describe what DY365's own data looks like right now (the full balance available, and how
@@ -78,7 +84,21 @@ class PaymentCompletionDispatcher
         // the send succeeded.
         $appointment->total_used_balance = $totalUsedBalance;
         $appointment->used_balance_applied = $usedBalanceApplied;
+        $appointment->applied_paid_amount = $appliedPaidAmount;
+        $appointment->overpaid_amount = $overpaidAmount;
         $appointment->save();
+
+        if ($overpaidAmount > 0) {
+            Log::warning('Appointment overpaid: only the applied part of PaidAmount is sent to DY365', [
+                'appointment_id' => $appointment->id,
+                'book_id' => $appointment->book_id,
+                'required_amount' => $rawRequiredAmount,
+                'dy_paid_amount' => $paidAmountForBody,
+                'local_paid' => $localPaidTotal,
+                'applied_paid_amount' => $appliedPaidAmount,
+                'overpaid_amount' => $overpaidAmount,
+            ]);
+        }
 
 
         $serialPayload = $this->buildSalesLinesSerial($appointmentData);
@@ -225,7 +245,7 @@ class PaymentCompletionDispatcher
 
         // 4) build body
         //
-        // PaidAmount reported here is DY365's own, as-is. UsedBalance is $usedBalanceApplied computed above
+        // PaidAmount sent here is only the APPLIED part of DY365's own PaidAmount (any excess is overpaid_amount). UsedBalance is $usedBalanceApplied computed above
         // — the amount ACTUALLY consumed (localPaidTotal and DY365's own PaidAmount subtracted first,
         // alongside discount, then only as much of the remaining balance as still needed), never the raw
         // available balance DY365 reported.
@@ -235,7 +255,7 @@ class PaymentCompletionDispatcher
                 'SalesOrderId'      => $appointment->sales_order_id,
                 'BookId'            => $appointment->book_id,
                 'Discount'          => $discountValue,
-                'PaidAmount'        => $paidAmountForBody,
+                'PaidAmount'        => $appliedPaidAmount,
                 'UsedBalance'       => $usedBalanceApplied ?? 0,
                 'SalesLines'        => $salesLines,
                 'InstalltionStatus' => $installmentStatus,
@@ -646,14 +666,20 @@ class PaymentCompletionDispatcher
         // reached 0 (see dispatch()'s own docblock for the full reasoning).
         $discountValue = min((float) ($appointment->discount ?? 0), $rawRequiredAmount);
 
-        $usedBalanceApplied = app(RequiredAmountCalculator::class)->calculateUsedBalanceApplied(
+        // Only the part of DY365's PaidAmount this appointment actually needs is applied (and sent back to
+        // DY365 as PaidAmount); anything beyond the required amount is overpaid — see PaidAmountApplication.
+        $paidApplication = \App\Services\Payment\PaidAmountApplication::compute(
             $rawRequiredAmount,
-            $paidAmountForBody + $localPaidTotal,
-            $totalUsedBalance,
-            $discountValue
+            $discountValue,
+            $localPaidTotal,
+            $paidAmountForBody,
+            $totalUsedBalance
         );
+        $appliedPaidAmount = $paidApplication['applied_paid_amount'];
+        $overpaidAmount = $paidApplication['overpaid_amount'];
+        $usedBalanceApplied = $paidApplication['used_balance_applied'];
 
-        $remainingAfterDiscount = max(0, $rawRequiredAmount - $discountValue - $localPaidTotal - $paidAmountForBody - $usedBalanceApplied);
+        $remainingAfterDiscount = max(0, $rawRequiredAmount - $discountValue - $localPaidTotal - $appliedPaidAmount - $usedBalanceApplied);
 
         $serialPayload   = $this->buildSalesLinesSerial($appointmentData);
 

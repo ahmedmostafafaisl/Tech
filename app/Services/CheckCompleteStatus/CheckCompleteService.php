@@ -75,10 +75,18 @@ class CheckCompleteService
         $discount = min((float) ($directAppointment->discount ?? 0), $rawRequiredAmount);
 
         if ($newCalculationActive) {
-            $usedBalanceApplied = app(\App\Services\Payment\RequiredAmountCalculator::class)
-                ->calculateUsedBalanceApplied($rawRequiredAmount, $paidAmount + $paid, $usedBalance, $discount);
+            // Only the applied part of DY365's PaidAmount counts (the same value dispatch() sends to DY365): a
+            // PaidAmount above what's still needed is an overpayment (saved as overpaid_amount), not a
+            // mismatch. See PaidAmountApplication.
+            $application = \App\Services\Payment\PaidAmountApplication::compute(
+                $rawRequiredAmount,
+                $discount,
+                $paid,
+                $paidAmount,
+                $usedBalance
+            );
 
-            $total = $paidAmount + $paid + $discount + $usedBalanceApplied;
+            $total = $application['applied_paid_amount'] + $paid + $discount + $application['used_balance_applied'];
         } else {
             // Flag off — original, unchanged behavior: used_balance (and DY365's own PaidAmount) play no
             // part in this check at all.

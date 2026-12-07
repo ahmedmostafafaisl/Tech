@@ -35,6 +35,8 @@ class DirectAppointment extends Model
         'total_used_balance',
         'used_balance_applied',
         'paid_amount',
+        'applied_paid_amount',
+        'overpaid_amount',
         'related_book_id',
         'customer_id',
     ];
