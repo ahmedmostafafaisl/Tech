@@ -34,7 +34,7 @@ class DyCheckoutRequest extends FormRequest
                 'required',
                 'unique:dy_payment_links,dy_reference_id',
             ],
-            'payments.*.payment_type' => ['required', 'string', 'in:tabby,tamara,clickpay'],
+            'payments.*.payment_type' => ['required', 'string', 'in:tabby,tamara,clickpay,alinmapay'],
             'payments.*.amount' => ['required', 'numeric', 'min:0.01'],
 
             // 🔹 Items inside each payment
@@ -51,7 +51,7 @@ class DyCheckoutRequest extends FormRequest
     public function messages(): array
     {
         return [
-            'payments.*.payment_type.in' => 'The payment type must be one of: tabby, tamara, or clickpay.',
+            'payments.*.payment_type.in' => 'The payment type must be one of: tabby, tamara, clickpay (paid via AlinmaPay), or alinmapay.',
             'payments.*.phone.regex' => 'The phone number format is invalid.',
             'payments.*.items.required' => 'Each payment must include at least one item.',
             'payments.*.items.*.name.required' => 'Each item must have a name.',

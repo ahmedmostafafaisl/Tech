@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Http;
 use App\Services\Payment\TabbyService;
 use App\Services\Payment\TamaraService;
 use App\Services\Payment\ClickPayService;
+use App\Services\Payment\AlinmaPayService;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Cache;
@@ -718,14 +719,33 @@ class DyService
                         $responseData['error'] = 'Tamara checkout URL missing';
                     }
                 } else {
-                    $clickpay = app(ClickPayService::class)->dyCreateInvoice($data, $payment, $payment['amount']);
-                    $responseData['url'] = $clickpay['redirect_url'] ?? null;
-                    $responseData['referenceId'] = $clickpay['reference_id'] ?? null;
+                    // Card payments for DY links now go through AlinmaPay instead of ClickPay — this covers
+                    // DY365's existing "clickpay" value as well as "alinmapay". createPayment() stores the
+                    // DyPaymentLink (payment_method 'alinmapay', dy_reference_id = DY's reference_id), and
+                    // AlinmaPayController::receipt() verifies the payment and notifies DY365 through the same
+                    // DyPaymentLinkTransitions ClickPay used.
+                    $alinma = app(AlinmaPayService::class)->createPayment(
+                        [
+                            'phone'       => $data['phone'] ?? null,
+                            'email'       => $data['email'] ?? null,
+                            'city'        => $data['city'] ?? null,
+                            'zip'         => $data['shipping_address']['zip'] ?? null,
+                            'custAccount' => $data['custAccount'] ?? null,
+                            'book_id'     => $data['bookId'] ?? null,
+                            'description' => 'Payment link ' . $payment['reference_id'],
+                        ],
+                        (float) $payment['amount'],
+                        (string) $payment['reference_id'],
+                        $payment['items'] ?? []
+                    );
+                    $responseData['url'] = $alinma['redirect_url'] ?? null;
+                    $responseData['referenceId'] = $alinma['transaction_id'] ?? null;
+                    $responseData['payment_id'] = $alinma['payment_id'] ?? null;
                     $responseData['status'] = !empty($responseData['url']);
                     if ($responseData['status']) {
                         $this->smsService->sendOtp($data['phone'], $responseData['url']);
                     } else {
-                        $responseData['error'] = 'ClickPay redirect URL missing';
+                        $responseData['error'] = $alinma['message'] ?? 'AlinmaPay redirect URL missing';
                     }
                 }
             } catch (\Exception $e) {

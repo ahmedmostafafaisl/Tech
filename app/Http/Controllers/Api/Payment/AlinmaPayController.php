@@ -106,6 +106,26 @@ class AlinmaPayController extends Controller
 
         $result = $this->verifyAndCompleteAlinmaPayLink($payment, $payload);
 
+        // The customer's browser is posted here after paying (DY payment links now use AlinmaPay instead of
+        // ClickPay): show them the same result page ClickPay's dyHandleReturn() did, not raw JSON. A
+        // server-to-server call (Accept: application/json) still gets JSON.
+        if (! $request->expectsJson()) {
+            $link            = $result['payment'];
+            $totalAmount     = (float) $link->amount;
+            // The view prints $payment->price; a DY link stores `amount`. Display-only, never saved.
+            $link->setAttribute('price', $totalAmount);
+            $priceWithoutTax = round($totalAmount / 1.15, 2);
+
+            return view('Payment.result', [
+                'status'          => $result['outcome'] === 'paid' ? 'paid' : 'failed',
+                'payment_type'    => 'alinmapay',
+                'payment'         => $link,
+                'phone'           => $link->phone ?? $link->payment_reference_id,
+                'priceWithoutTax' => $priceWithoutTax,
+                'taxAmount'       => round($totalAmount - $priceWithoutTax, 2),
+            ]);
+        }
+
         if ($result['outcome'] === 'unexpected_error') {
             return response()->json(['status' => false, 'message' => 'Payment verified but could not be recorded'], 500);
         }
