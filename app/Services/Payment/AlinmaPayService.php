@@ -149,24 +149,26 @@ class AlinmaPayService
         $receiptUrl = $this->publicRoute('alinmapay.receipt');
 
         $payload = [
-            'terminalId' => $this->terminalId,
-            'password'   => $this->password,
-            'signature'  => $signature,
-            'paymentType' => '1', // purchase — see paymentType in createPreAuth() for pre-authorization
-            'amount'     => $amountStr,
-            'currency'   => $currency,
-            'order'      => [
+            'terminalId'  => $this->terminalId,
+            'password'    => $this->password,
+            'signature'   => $signature,
+            'paymentType' => self::PAYMENT_TYPE_LINK,
+            'amount'      => $amountStr,
+            'currency'    => $currency,
+            'order'       => [
                 'orderId'     => $orderId,
-                'description' => $data['description'] ?? "Appointment booking {$orderId}",
+                'description' => $data['description'] ?? 'Purchase',
             ],
-            'customer' => [
-                'customerEmail'            => $data['email'] ?? 'customer@naqi.sa',
-                'billingAddressStreet'     => $data['street1'] ?? 'N/A',
-                'billingAddressCity'       => $data['city'] ?? 'Riyadh',
-                'billingAddressState'      => $data['state'] ?? 'Riyadh',
-                'billingAddressPostalCode' => $data['zip'] ?? '00000',
-                'billingAddressCountry'    => 'SA',
-            ],
+            'customer' => $this->linkCustomer(
+                $data['name'] ?? null,
+                $data['email'] ?? null,
+                $data['phone'] ?? null,
+                $data['city'] ?? null,
+                $data['zip'] ?? null
+            ),
+            'paymentLink' => $this->paymentLinkBlock(),
+            // Not in AlinmaPay's sample, but documented (optional): the only way AlinmaPay knows where to
+            // post the payment result — AlinmaPayController::receipt() depends on it.
             'additionalDetails' => [
                 'userData' => json_encode(['receiptUrl' => $receiptUrl], JSON_UNESCAPED_SLASHES),
             ],
@@ -178,13 +180,15 @@ class AlinmaPayService
 
             $paymentId = $this->extractPaymentId($json);
 
-            if ($response->successful() && ! empty($json['transactionId']) && $paymentId !== null) {
+            $linkUrl = $this->extractLinkUrl($json);
+
+            if ($response->successful() && ! empty($json['transactionId']) && $paymentId !== null && $linkUrl !== null) {
                 $link = DyPaymentLink::create([
                     'payment_method'   => 'alinmapay',
                     'payment_reference_id' => $json['transactionId'],
                     'payment_id'       => $paymentId,
                     'dy_reference_id'  => $orderId,
-                    'checkout_url'     => rtrim($this->baseUrl, '/') . '/direct.htm?paymentId=' . $paymentId,
+                    'checkout_url'     => $linkUrl,
                     'status'           => 'created',
                     'amount'           => $amount,
                     'phone'            => $data['phone'] ?? null,
@@ -218,6 +222,62 @@ class AlinmaPayService
                 'message' => 'Exception: ' . $e->getMessage(),
             ];
         }
+    }
+
+    /** paymentType for "Payment Link Creation" (AlinmaPay API spec, Section 5.7). */
+    public const PAYMENT_TYPE_LINK = '15';
+
+    /** How long a link is meant to stay open after it is sent. */
+    public const LINK_VALID_MINUTES = 3;
+
+    /**
+     * The paymentLink block (Section 5.7). expiryDate is the date 3 minutes from now in Riyadh time.
+     *
+     * AlinmaPay only accepts a DATE here ("YYYYMMDD" — no hours/minutes), so the gateway itself cannot
+     * expire a link after 3 minutes: the link stays payable for the rest of that calendar day (or the next
+     * one, when sent within 3 minutes of midnight).
+     */
+    private function paymentLinkBlock(): array
+    {
+        return [
+            'purpose'             => 'shopping',
+            'expiryDate'          => now('Asia/Riyadh')->addMinutes(self::LINK_VALID_MINUTES)->format('Ymd'),
+            'allowPartialPayment' => 'N',
+            'linkType'            => 'A',
+            'language'            => 'en',
+        ];
+    }
+
+    /**
+     * customer block for a payment link. cardHolderName and mobileNumber are Mandatory per the spec's field
+     * table (even though its sample omits mobileNumber), so the phone is sent whenever it is known.
+     */
+    private function linkCustomer(?string $name, ?string $email, ?string $phone, ?string $city = null, ?string $zip = null): array
+    {
+        $customer = [
+            'cardHolderName'           => $name ?: 'Naqi Customer',
+            'customerEmail'            => $email ?: 'customer@naqi.sa',
+            'billingAddressCity'       => $city ?: 'Riyadh',
+            'billingAddressPostalCode' => $zip ?: '00000',
+            'billingAddressCountry'    => 'SA',
+        ];
+
+        $mobile = $phone ? preg_replace('/\D+/', '', $phone) : '';
+
+        if ($mobile !== '') {
+            // Field limit is 12 characters: 9665XXXXXXXX fits exactly.
+            $customer['mobileNumber'] = substr($mobile, -12);
+        }
+
+        return $customer;
+    }
+
+    /** A payment link's URL is returned ready-made in paymentLink.linkUrl (Section 5.7 sample response). */
+    private function extractLinkUrl(?array $json): ?string
+    {
+        $url = $json['paymentLink']['linkUrl'] ?? $json['paymentLink']['LinkUrl'] ?? null;
+
+        return is_string($url) && $url !== '' ? $url : null;
     }
 
     /**
@@ -282,22 +342,17 @@ class AlinmaPayService
             'terminalId'  => $this->terminalId,
             'password'    => $this->password,
             'signature'   => $this->signRequest($orderId, $amountStr, $currency),
-            'paymentType' => '1',
+            'paymentType' => self::PAYMENT_TYPE_LINK,
             'amount'      => $amountStr,
             'currency'    => $currency,
             'order'       => [
                 'orderId'     => $orderId,
                 'description' => "Appointment #{$salesOrderId}",
             ],
-            'customer' => [
-                'customerEmail'            => 'customer@naqi.sa',
-                'mobileNumber'             => $phone,
-                'billingAddressStreet'     => 'N/A',
-                'billingAddressCity'       => 'Riyadh',
-                'billingAddressState'      => 'Riyadh',
-                'billingAddressPostalCode' => '00000',
-                'billingAddressCountry'    => 'SA',
-            ],
+            'customer'    => $this->linkCustomer(null, null, $phone),
+            'paymentLink' => $this->paymentLinkBlock(),
+            // Not in AlinmaPay's sample, but documented (optional): the only way AlinmaPay knows where to
+            // post the payment result — newHandleCallback() depends on it.
             'additionalDetails' => [
                 'userData' => json_encode([
                     'receiptUrl' => $this->publicRoute('new.alinmapay.callback', [
@@ -314,8 +369,9 @@ class AlinmaPayService
 
             $paymentId = $this->extractPaymentId($json);
 
-            if ($response->successful() && ! empty($json['transactionId']) && $paymentId !== null) {
-                $checkoutUrl = rtrim($this->baseUrl, '/') . '/direct.htm?paymentId=' . $paymentId;
+            $checkoutUrl = $this->extractLinkUrl($json);
+
+            if ($response->successful() && ! empty($json['transactionId']) && $paymentId !== null && $checkoutUrl !== null) {
 
                 return [
                     'success'      => true,
