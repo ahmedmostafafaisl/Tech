@@ -79,11 +79,39 @@ class PaymentSyncController extends Controller
 
         // ── 2) Attach the gateway id when the row doesn't have one yet ──────────
         if ($gatewayId) {
+            // NearPay: linking a terminal transaction to a payment is what lets it settle that payment, so —
+            // as in NearPayPaymentController::confirm() — only the payment's own technician (or an admin) may
+            // link a NEW transaction id. Re-syncing an already linked payment stays open: the verdict always
+            // comes from NearPay itself.
+            if ($paymentType === 'NEARPAY'
+                && trim((string) $payment->payment_id) !== $gatewayId
+                && ! $this->mayLinkNearPayTransaction($payment)) {
+                Log::warning('Unified payment sync: NearPay transaction link refused — not the payment\'s technician.', [
+                    'payment_row_id' => $payment->id,
+                    'reference_id' => $payment->reference_id,
+                    'attempted_payment_id' => $gatewayId,
+                    'by_user_id' => Auth::id(),
+                ]);
+
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Only the technician of this appointment can link a NearPay transaction to it.',
+                ], 403);
+            }
+
             $attach = $this->attachGatewayId($payment, $gatewayId, $paymentType);
 
             if ($attach !== null) {
                 return $attach;
             }
+        }
+
+        // NearPay can only be checked by its transaction id (NearPayPaymentSyncService throws without one).
+        if ($paymentType === 'NEARPAY' && trim((string) $payment->fresh()->payment_id) === '') {
+            return response()->json([
+                'status' => false,
+                'message' => 'This NearPay payment has no transaction id yet — send payment_id (the NearPay transaction id).',
+            ], 422);
         }
 
         // ── 3) Ask the gateway, via that gateway's own sync service ─────────────
@@ -153,6 +181,25 @@ class PaymentSyncController extends Controller
         return collect();
     }
 
+    /** The payment's own technician, or an admin / super_admin. */
+    private function mayLinkNearPayTransaction(DirectAppointmentPayment $payment): bool
+    {
+        $user = Auth::user();
+
+        if (! $user) {
+            return false;
+        }
+
+        if (method_exists($user, 'hasAnyRole') && $user->hasAnyRole(['super_admin', 'admin'])) {
+            return true;
+        }
+
+        $techId = (string) ($user->tech_id ?? $user->technician_rec_id ?? '');
+        $owner = (string) ($payment->directAppointment?->tech_id ?? '');
+
+        return $techId !== '' && $techId === $owner;
+    }
+
     /**
      * Saves the given gateway id on the payment when it has none. Refuses (409) when the payment already holds
      * a different one, or when another payment already holds this one — a single gateway transaction must
@@ -160,25 +207,34 @@ class PaymentSyncController extends Controller
      */
     private function attachGatewayId(DirectAppointmentPayment $payment, string $gatewayId, string $paymentType): ?JsonResponse
     {
-        $current = trim((string) $payment->payment_id);
+        // Everything below runs on the payment row locked FOR UPDATE (same as NearPay's claimTransaction()),
+        // so two concurrent syncs can't both link different ids to it.
+        return DB::transaction(function () use ($payment, $gatewayId, $paymentType) {
+            $locked = DirectAppointmentPayment::where('id', $payment->id)->lockForUpdate()->first();
 
-        if ($current === $gatewayId) {
-            return null;
-        }
+            if (! $locked) {
+                return response()->json(['status' => false, 'message' => 'Payment not found.'], 404);
+            }
 
-        if ($current !== '') {
-            // ClickPay rows may legitimately hold the tran_ref only in reference_id; nothing to attach then.
-            if ($paymentType === 'E-Commerce' && $payment->reference_id === $gatewayId) {
+            $payment = $locked;
+            $current = trim((string) $payment->payment_id);
+
+            if ($current === $gatewayId) {
                 return null;
             }
 
-            return response()->json([
-                'status' => false,
-                'message' => "This payment is already linked to gateway id '{$current}', not '{$gatewayId}'.",
-            ], 409);
-        }
+            if ($current !== '') {
+                // ClickPay rows may legitimately hold the tran_ref only in reference_id; nothing to attach then.
+                if ($paymentType === 'E-Commerce' && $payment->reference_id === $gatewayId) {
+                    return null;
+                }
 
-        return DB::transaction(function () use ($payment, $gatewayId, $paymentType) {
+                return response()->json([
+                    'status' => false,
+                    'message' => "This payment is already linked to gateway id '{$current}', not '{$gatewayId}'.",
+                ], 409);
+            }
+
             $usedElsewhere = DirectAppointmentPayment::where('payment_type', $paymentType)
                 ->where('payment_id', $gatewayId)
                 ->where('id', '!=', $payment->id)
