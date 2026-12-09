@@ -9,6 +9,7 @@ use App\Services\Payment\AlinmaPayPaymentSyncService;
 use App\Services\Payment\AlinmaPayService;
 use App\Services\Payment\DyPaymentLinkTransitions;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -152,22 +153,27 @@ class AlinmaPayController extends Controller
             return ['outcome' => 'paid', 'payment' => $payment];
         }
 
-        // "000" and "001" are AlinmaPay's own success codes (Section 14: "000 Transaction Successful",
-        // "001 Transaction Approved" — both appear across the spec's own sample responses for an accepted
-        // transaction). Anything else is not a successful payment.
+        // Only "000" is a successful payment. "001" is "Transaction Initiated" (Section 14) — the code a
+        // payment gets when it is CREATED, before the customer pays — so it is never treated as paid. Only a
+        // real decline fails the link; a request/setup error (e.g. 660, 916) leaves it open. See
+        // AlinmaPayResponseCode.
         $responseCode = (string) ($decryptedPayload['responseCode'] ?? '');
+        $verdict = \App\Services\Payment\AlinmaPayResponseCode::classify($responseCode);
 
-        if (! in_array($responseCode, ['000', '001'], true)) {
-            if (in_array($payment->status, DyPaymentLinkTransitions::OPEN_STATES, true)) {
+        if ($verdict !== \App\Services\Payment\AlinmaPayResponseCode::PAID) {
+            if ($verdict === \App\Services\Payment\AlinmaPayResponseCode::DECLINED
+                && in_array($payment->status, DyPaymentLinkTransitions::OPEN_STATES, true)) {
                 $payment->update(['status' => 'failed']);
             }
 
-            Log::warning('AlinmaPay receipt: non-success response code; link marked failed', [
+            Log::warning('AlinmaPay receipt: not a successful payment', [
                 'dy_reference_id' => $payment->dy_reference_id,
                 'response_code'   => $responseCode,
+                'verdict'         => $verdict,
+                'link_status'     => $payment->fresh()->status,
             ]);
 
-            return ['outcome' => 'failed', 'payment' => $payment->fresh()];
+            return ['outcome' => $verdict === \App\Services\Payment\AlinmaPayResponseCode::DECLINED ? 'failed' : 'pending', 'payment' => $payment->fresh()];
         }
 
         // Successful code: it must also be the amount this link was created for (AlinmaPay's receipt
@@ -250,8 +256,13 @@ class AlinmaPayController extends Controller
             ]);
         }
 
+        // A payment made through a payment LINK is a new AlinmaPay transaction: its transactionId is NOT the
+        // one stored when the link was created (that id belongs to the link itself, and an inquiry with it
+        // gets 660 "Invalid tran message id"). The real one is in this callback's encrypted `data`.
+        $this->adoptCallbackTransactionId($payment, $request->input('data'));
+
         try {
-            $syncService->syncPayment($payment);
+            $syncService->syncPayment($payment->fresh());
         } catch (\Throwable $e) {
             Log::error('AlinmaPay callback sync failed.', [
                 'reference_id' => $payment->reference_id,
@@ -274,6 +285,82 @@ class AlinmaPayController extends Controller
             'priceWithoutTax' => $priceWithoutTax,
             'taxAmount'       => $taxAmount,
         ]);
+    }
+
+    /**
+     * Reads the callback's encrypted `data` and, when it is this payment's own order (orderId must equal the
+     * gateway_order_id we sent, or the reference_id for older rows) and carries a different transactionId,
+     * stores that transactionId as payment_id so the inquiry checks the transaction the customer actually
+     * paid with. Only the id is taken from here — paid/failed is still decided by the inquiry. Refuses an id
+     * already linked to another payment. Never throws: on any problem the payment is left as it was.
+     */
+    private function adoptCallbackTransactionId(DirectAppointmentPayment $payment, ?string $encryptedData): void
+    {
+        if (! $encryptedData) {
+            return;
+        }
+
+        try {
+            $decoded = json_decode($this->alinmaPay->decryptResponse($encryptedData), true, flags: JSON_THROW_ON_ERROR);
+        } catch (\Throwable $e) {
+            Log::warning('AlinmaPay callback: could not decrypt data — keeping the stored transaction id.', [
+                'reference_id' => $payment->reference_id,
+                'error'        => $e->getMessage(),
+            ]);
+
+            return;
+        }
+
+        $orderId       = (string) ($decoded['orderDetails']['orderId'] ?? '');
+        $transactionId = trim((string) ($decoded['transactionId'] ?? ''));
+
+        Log::info('AlinmaPay callback decrypted.', [
+            'reference_id'   => $payment->reference_id,
+            'order_id'       => $orderId,
+            'transaction_id' => $transactionId,
+            'response_code'  => $decoded['responseCode'] ?? null,
+            'result'         => $decoded['result'] ?? null,
+        ]);
+
+        $ourOrderIds = array_filter([(string) $payment->gateway_order_id, (string) $payment->reference_id]);
+
+        if ($transactionId === '' || ! in_array($orderId, $ourOrderIds, true)) {
+            return;
+        }
+
+        if ($transactionId === (string) $payment->payment_id) {
+            return;
+        }
+
+        DB::transaction(function () use ($payment, $transactionId) {
+            $locked = DirectAppointmentPayment::where('id', $payment->id)->lockForUpdate()->first();
+
+            if (! $locked || $locked->status === 'paid') {
+                return;
+            }
+
+            $usedElsewhere = DirectAppointmentPayment::where('payment_type', 'ALINMAPAY')
+                ->where('payment_id', $transactionId)
+                ->where('id', '!=', $locked->id)
+                ->exists();
+
+            if ($usedElsewhere) {
+                Log::warning('AlinmaPay callback: transaction id already linked to another payment — not adopted.', [
+                    'reference_id'   => $locked->reference_id,
+                    'transaction_id' => $transactionId,
+                ]);
+
+                return;
+            }
+
+            Log::info('AlinmaPay callback: using the payment transaction id instead of the link-creation id.', [
+                'reference_id'        => $locked->reference_id,
+                'previous_payment_id' => $locked->payment_id,
+                'payment_id'          => $transactionId,
+            ]);
+
+            $locked->update(['payment_id' => $transactionId]);
+        });
     }
 
     /**

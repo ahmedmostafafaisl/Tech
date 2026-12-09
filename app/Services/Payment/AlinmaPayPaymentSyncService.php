@@ -62,18 +62,26 @@ class AlinmaPayPaymentSyncService
             'alinmapay_status' => $responseCode,
         ]);
 
-        // "000"/"001" — see AlinmaPayController's own note on these being the spec's success codes
-        // (Section 14: "000 Transaction Successful", "001 Transaction Approved").
-        $verifiedAuthorised = in_array($responseCode, ['000', '001'], true);
+        // Only "000" is paid; "001" is "Transaction Initiated" (NOT approved); only a real decline fails the
+        // payment. Request/setup errors such as 660 "Invalid tran message id" change nothing — see
+        // AlinmaPayResponseCode.
+        $verdict = AlinmaPayResponseCode::classify($responseCode);
+        $verifiedAuthorised = $verdict === AlinmaPayResponseCode::PAID;
 
         if ($verifiedAuthorised) {
             $this->markPaymentPaid($payment);
-        } elseif ($responseCode !== null && ! in_array($responseCode, ['000', '001'], true)) {
-            // Any other real response code from AlinmaPay — not "no usable answer at all" — is treated as a
-            // genuine non-success outcome, same as ClickPay's Declined/Voided/Expired set.
-            $this->markPaymentFailed($payment, $responseCode);
+        } elseif ($verdict === AlinmaPayResponseCode::DECLINED) {
+            $this->markPaymentFailed($payment, (string) $responseCode);
+        } elseif ($verdict === AlinmaPayResponseCode::INCONCLUSIVE && $responseCode !== null) {
+            Log::warning('AlinmaPay inquiry returned a request/setup error — payment status left unchanged.', [
+                'order_id'      => $orderId,
+                'payment_id'    => $payment->payment_id,
+                'reference_id'  => $payment->reference_id,
+                'response_code' => $responseCode,
+                'description'   => $data['responseDescription'] ?? null,
+            ]);
         }
-        // No usable response code at all — leave local status alone, legitimate in-progress/unknown state.
+        // PENDING / no response code at all: leave the local status alone.
 
         $payment->refresh();
 
@@ -83,6 +91,7 @@ class AlinmaPayPaymentSyncService
             'new_local_status'        => $payment->status,
             'changed'                 => $previousStatus !== $payment->status,
             'verified_authorised'     => $verifiedAuthorised,
+            'verdict'                 => $verdict,
         ];
     }
 
