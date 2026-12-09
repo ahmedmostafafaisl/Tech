@@ -259,7 +259,7 @@ class AlinmaPayController extends Controller
         // A payment made through a payment LINK is a new AlinmaPay transaction: its transactionId is NOT the
         // one stored when the link was created (that id belongs to the link itself, and an inquiry with it
         // gets 660 "Invalid tran message id"). The real one is in this callback's encrypted `data`.
-        $this->adoptCallbackTransactionId($payment, $request->input('data'));
+        $callback = $this->adoptCallbackTransactionId($payment, $request->input('data'));
 
         try {
             $syncService->syncPayment($payment->fresh());
@@ -270,6 +270,14 @@ class AlinmaPayController extends Controller
                 'error'        => $e->getMessage(),
             ]);
             // $payment is left exactly as syncPayment() found it — no attempt here to guess a status.
+        }
+
+        // The inquiry is the first source of truth. When it can't answer (e.g. 660 for a payment made through
+        // a link), the callback's own encrypted result decides: it can only come from AlinmaPay (encrypted
+        // with our merchant key) — the same trust receipt() already gives it for DY links. Only "000" with
+        // the exact amount marks the payment paid; nothing here ever marks it failed.
+        if ($callback !== null && $payment->fresh()->status !== 'paid') {
+            $syncService->confirmPaidFromCallback($payment->fresh(), $callback);
         }
 
         $payment->refresh();
@@ -291,13 +299,14 @@ class AlinmaPayController extends Controller
      * Reads the callback's encrypted `data` and, when it is this payment's own order (orderId must equal the
      * gateway_order_id we sent, or the reference_id for older rows) and carries a different transactionId,
      * stores that transactionId as payment_id so the inquiry checks the transaction the customer actually
-     * paid with. Only the id is taken from here — paid/failed is still decided by the inquiry. Refuses an id
-     * already linked to another payment. Never throws: on any problem the payment is left as it was.
+     * paid with. Returns the decrypted payload when it belongs to this payment (null otherwise) so the caller
+     * can fall back to it when the inquiry cannot answer. Refuses an id already linked to another payment.
+     * Never throws: on any problem the payment is left as it was.
      */
-    private function adoptCallbackTransactionId(DirectAppointmentPayment $payment, ?string $encryptedData): void
+    private function adoptCallbackTransactionId(DirectAppointmentPayment $payment, ?string $encryptedData): ?array
     {
         if (! $encryptedData) {
-            return;
+            return null;
         }
 
         try {
@@ -308,7 +317,7 @@ class AlinmaPayController extends Controller
                 'error'        => $e->getMessage(),
             ]);
 
-            return;
+            return null;
         }
 
         $orderId       = (string) ($decoded['orderDetails']['orderId'] ?? '');
@@ -320,19 +329,31 @@ class AlinmaPayController extends Controller
             'transaction_id' => $transactionId,
             'response_code'  => $decoded['responseCode'] ?? null,
             'result'         => $decoded['result'] ?? null,
+            'amount'         => $decoded['amountDetails']['amount'] ?? null,
         ]);
 
-        $ourOrderIds = array_filter([(string) $payment->gateway_order_id, (string) $payment->reference_id]);
+        // For a payment made through a payment LINK, AlinmaPay reports orderId = the transactionId of the
+        // link's creation — which is what we stored as payment_id (e.g. CWNHEB33LRUR: orderId
+        // 2634317222138865953 = stored payment_id, transactionId 2634317111247944112 = the real payment).
+        // For a direct payment it is the order id we sent (gateway_order_id), or reference_id on old rows.
+        $linkCreationId = (string) $payment->payment_id;
+        $isLinkPayment  = $linkCreationId !== '' && $orderId === $linkCreationId;
+        $ourOrderIds    = array_filter([(string) $payment->gateway_order_id, (string) $payment->reference_id, $linkCreationId]);
 
-        if ($transactionId === '' || ! in_array($orderId, $ourOrderIds, true)) {
-            return;
+        if ($orderId === '' || ! in_array($orderId, $ourOrderIds, true)) {
+            Log::warning('AlinmaPay callback: decrypted orderId does not belong to this payment — ignored.', [
+                'reference_id' => $payment->reference_id,
+                'order_id'     => $orderId,
+            ]);
+
+            return null;
         }
 
-        if ($transactionId === (string) $payment->payment_id) {
-            return;
+        if ($transactionId === '' || $transactionId === (string) $payment->payment_id) {
+            return $decoded;
         }
 
-        DB::transaction(function () use ($payment, $transactionId) {
+        DB::transaction(function () use ($payment, $transactionId, $isLinkPayment, $orderId) {
             $locked = DirectAppointmentPayment::where('id', $payment->id)->lockForUpdate()->first();
 
             if (! $locked || $locked->status === 'paid') {
@@ -353,14 +374,26 @@ class AlinmaPayController extends Controller
                 return;
             }
 
+            $update = ['payment_id' => $transactionId];
+
+            // AlinmaPay files a link payment under the link's id as its order, so the inquiry must use that
+            // order id, not the one we generated when creating the link.
+            if ($isLinkPayment) {
+                $update['gateway_order_id'] = $orderId;
+            }
+
             Log::info('AlinmaPay callback: using the payment transaction id instead of the link-creation id.', [
-                'reference_id'        => $locked->reference_id,
-                'previous_payment_id' => $locked->payment_id,
-                'payment_id'          => $transactionId,
+                'reference_id'               => $locked->reference_id,
+                'previous_payment_id'        => $locked->payment_id,
+                'payment_id'                 => $transactionId,
+                'previous_gateway_order_id'  => $locked->gateway_order_id,
+                'gateway_order_id'           => $update['gateway_order_id'] ?? $locked->gateway_order_id,
             ]);
 
-            $locked->update(['payment_id' => $transactionId]);
+            $locked->update($update);
         });
+
+        return $decoded;
     }
 
     /**

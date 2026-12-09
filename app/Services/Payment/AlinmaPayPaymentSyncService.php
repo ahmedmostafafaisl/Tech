@@ -95,6 +95,41 @@ class AlinmaPayPaymentSyncService
         ];
     }
 
+    /**
+     * Marks the payment paid from a decrypted AlinmaPay callback, for when the inquiry could not answer.
+     * Requires responseCode "000" and the exact amount of this payment; otherwise nothing changes. Never
+     * marks anything failed. Returns whether it marked the payment paid.
+     */
+    public function confirmPaidFromCallback(DirectAppointmentPayment $payment, array $callback): bool
+    {
+        $responseCode = (string) ($callback['responseCode'] ?? '');
+        $charged      = $callback['amountDetails']['amount'] ?? null;
+
+        $amountMatches = is_numeric($charged) && abs((float) $charged - (float) $payment->price) < 0.005;
+
+        if (AlinmaPayResponseCode::classify($responseCode) !== AlinmaPayResponseCode::PAID || ! $amountMatches) {
+            Log::info('AlinmaPay callback result not used to mark paid.', [
+                'reference_id'  => $payment->reference_id,
+                'response_code' => $responseCode,
+                'charged'       => $charged,
+                'expected'      => $payment->price,
+            ]);
+
+            return false;
+        }
+
+        Log::info('AlinmaPay payment confirmed paid from the encrypted callback (inquiry could not answer).', [
+            'reference_id'   => $payment->reference_id,
+            'payment_id'     => $payment->payment_id,
+            'transaction_id' => $callback['transactionId'] ?? null,
+            'amount'         => $charged,
+        ]);
+
+        $this->markPaymentPaid($payment);
+
+        return true;
+    }
+
     private function markPaymentPaid(DirectAppointmentPayment $payment): void
     {
         if ($payment->status === 'paid') {
