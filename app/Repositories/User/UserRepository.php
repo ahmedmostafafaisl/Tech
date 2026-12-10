@@ -197,10 +197,13 @@ class UserRepository implements UserRepositoryInterface
     public function store(array $data)
     {
         $authUser = Auth::user();
-        if (! $authUser->hasAnyPermission(['create employees', 'create technicians', 'create customers'])) {
-            return $this->setCode(code: 401)
+        // Creating users (and giving them roles) is super_admin-only. The old check let anyone holding a
+        // "create …" permission create a user with any role, super_admin included.
+        $denial = \App\Services\Auth\UserManagementAuthorizer::createDenial($authUser);
+        if ($denial !== null) {
+            return $this->setCode(code: 403)
                 ->setData([])
-                ->setMessage('You are not authorized to create this User.')
+                ->setMessage($denial)
                 ->send();
         }
 
@@ -256,11 +259,14 @@ class UserRepository implements UserRepositoryInterface
     public function update(array $data, $user)
     {
         $authUser = Auth::user();
-        // return $authUser->permissions;
-        if (! $authUser->hasAnyPermission(['update employees', 'update technicians', 'update customers'])) {
-            return $this->setCode(code: 401)
+        // The old check (any "update …" permission) let any permission holder set any role, super_admin
+        // included, on anyone. Same rules as UpdateUserRequest — see UserManagementAuthorizer.
+        $target = User::find($user->id ?? null);
+        $denial = $target ? \App\Services\Auth\UserManagementAuthorizer::updateDenial($authUser, $target, $data) : 'User not found.';
+        if ($denial !== null) {
+            return $this->setCode(code: $target ? 403 : 404)
                 ->setData([])
-                ->setMessage('You are not authorized to Update this User.')
+                ->setMessage($denial)
                 ->send();
         }
         if (isset($data['pin_code'])) {
@@ -433,6 +439,13 @@ class UserRepository implements UserRepositoryInterface
      */
     private function defaultOtpMatches(User $user, mixed $otp): bool
     {
+        // The technician default OTP is for technician/customer accounts only. Supervisors have their own,
+        // separate default OTP (otp_default_supervisor_*, checked only by the supervisor login); no privileged
+        // account can sign in with the technician one, even if its phone is on that allowlist or it is "*".
+        if (\App\Services\Auth\UserManagementAuthorizer::isPrivileged($user)) {
+            return false;
+        }
+
         $given = is_scalar($otp) ? trim((string) $otp) : '';
         $code = DefaultOtp::codeFor($user->phone);
 
@@ -541,24 +554,15 @@ class UserRepository implements UserRepositoryInterface
     {
         $authUser = Auth::user();
 
-        // A supervisor updates status without needing the generic "update technicians" permission — but only
-        // for a technician in their own department; this is deliberately a separate, more restrictive path,
-        // not a case where hasRole('supervisor') simply grants the permission below outright.
-        if ($authUser->hasRole('supervisor')) {
-            $sameDepartmentTech = $user->type === 'tech'
-                && !empty($authUser->department)
-                && $user->department === $authUser->department;
+        // Same rules as UpdateUserStatusRequest (checked again here because the repository is the last gate):
+        // super_admin for privileged accounts, never your own status, supervisors only for their own team
+        // (previously: any technician sharing the supervisor's department), otherwise the type's permission.
+        $denial = \App\Services\Auth\UserManagementAuthorizer::statusDenial($authUser, $user, $status);
 
-            if (! $sameDepartmentTech) {
-                return $this->setCode(code: 401)
-                    ->setData([])
-                    ->setMessage('You are not authorized to Update this User.')
-                    ->send();
-            }
-        } elseif (! $authUser->hasAnyPermission(['update employees', 'update technicians', 'update customers'])) {
-            return $this->setCode(code: 401)
+        if ($denial !== null) {
+            return $this->setCode(code: 403)
                 ->setData([])
-                ->setMessage('You are not authorized to Update this User.')
+                ->setMessage($denial)
                 ->send();
         }
 

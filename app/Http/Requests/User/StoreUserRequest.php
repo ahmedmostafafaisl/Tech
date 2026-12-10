@@ -8,9 +8,19 @@ use Illuminate\Validation\Rule;
 class StoreUserRequest extends FormRequest
 {
 
+    private ?string $denial = null;
+
+    /** Creating users (and so giving them a role) is super_admin-only — see UserManagementAuthorizer. */
     public function authorize(): bool
     {
-        return true;
+        $this->denial = \App\Services\Auth\UserManagementAuthorizer::createDenial($this->user());
+
+        return $this->denial === null;
+    }
+
+    protected function failedAuthorization(): void
+    {
+        throw new \Illuminate\Auth\Access\AuthorizationException($this->denial ?? 'This action is unauthorized.');
     }
 
 

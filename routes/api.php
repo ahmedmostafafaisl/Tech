@@ -458,20 +458,22 @@ Route::post('get/payment/status', [DyController::class, 'getPaymentStatus'])->na
 // privilege-escalation path — e.g. adding a powerful permission to a role they already hold) and view the
 // full inventory report. Found while tracing inventory/all's actual route group for Part 5; fixed
 // immediately given the severity, even though it's outside that part's own controllers.
+// Writes to role/permission definitions are super_admin-only (they change what every holder of a role can do);
+// admins keep read access.
 Route::prefix('admin')->middleware(['auth:sanctum', 'role:super_admin|admin'])->group(function () {
     // Roles
     Route::get('roles', [RolePermissionController::class, 'roles']);
-    Route::post('roles', [RolePermissionController::class, 'storeRole']);
-    Route::put('roles/{id}', [RolePermissionController::class, 'updateRole']);
+    Route::post('roles', [RolePermissionController::class, 'storeRole'])->middleware('role:super_admin');
+    Route::put('roles/{id}', [RolePermissionController::class, 'updateRole'])->middleware('role:super_admin');
     Route::get('roles/{id}', [RolePermissionController::class, 'showRole']);
-    Route::delete('roles/{id}', [RolePermissionController::class, 'deleteRole']);
+    Route::delete('roles/{id}', [RolePermissionController::class, 'deleteRole'])->middleware('role:super_admin');
     Route::get('/roles/{role}/users', [RolePermissionController::class, 'usersByRole']);
 
     // Permissions
     Route::get('permissions', [RolePermissionController::class, 'permissions']);
-    Route::post('permissions', [RolePermissionController::class, 'storePermission']);
-    Route::put('permissions/{id}', [RolePermissionController::class, 'updatePermission']);
-    Route::delete('permissions/{id}', [RolePermissionController::class, 'deletePermission']);
+    Route::post('permissions', [RolePermissionController::class, 'storePermission'])->middleware('role:super_admin');
+    Route::put('permissions/{id}', [RolePermissionController::class, 'updatePermission'])->middleware('role:super_admin');
+    Route::delete('permissions/{id}', [RolePermissionController::class, 'deletePermission'])->middleware('role:super_admin');
     // inventory
     Route::get('inventory/all', [WarehouseController::class, 'getInventory']);
 });

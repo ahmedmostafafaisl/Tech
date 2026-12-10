@@ -8,9 +8,30 @@ use Illuminate\Validation\Rule;
 class UpdateUserRequest extends FormRequest
 {
 
+    private ?string $denial = null;
+
+    /**
+     * Previously always true: any signed-in user could change anyone's role (including to super_admin),
+     * password, phone or status. Now checked against the target account — see UserManagementAuthorizer.
+     * Serves both PUT /users/{user} and PUT /technician/users/{id}.
+     */
     public function authorize(): bool
     {
-        return true;
+        $target = $this->route('user') ?? $this->route('id');
+        $target = \App\Models\User::find($target instanceof \Illuminate\Database\Eloquent\Model ? $target->getKey() : $target);
+
+        if (! $target) {
+            return true; // the controller answers 404
+        }
+
+        $this->denial = \App\Services\Auth\UserManagementAuthorizer::updateDenial($this->user(), $target, $this->all());
+
+        return $this->denial === null;
+    }
+
+    protected function failedAuthorization(): void
+    {
+        throw new \Illuminate\Auth\Access\AuthorizationException($this->denial ?? 'This action is unauthorized.');
     }
 
 

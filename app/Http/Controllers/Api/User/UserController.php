@@ -14,7 +14,7 @@ use App\Http\Resources\User\UserResource;
 use App\Models\Setting;
 use App\Repositories\Interfaces\UserRepositoryInterface;
 use App\Services\TaqnyatSmsService;
-use Illuminate\Foundation\Auth\User;
+use App\Models\User; // was Illuminate\Foundation\Auth\User: bound models had no roles, so role checks could not run
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Mail;

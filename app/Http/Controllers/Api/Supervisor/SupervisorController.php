@@ -100,20 +100,10 @@ class SupervisorController extends Controller
         $failed = [];
 
         foreach (SupervisorTeam::technicians($request->user())->whereNotNull('tech_id')->get() as $technician) {
-            $localStatus = $technician->status;
+            // The sync writes DY365's status to dy_status only; the local status set here stays as it is.
             $result = app(NewDirectIntegrationController::class)->getSingleTechnician($technician->tech_id)->getData(true);
 
             if (! empty($result['status'])) {
-                // The sync copies DY365's Status over the local one, which would undo an activate/deactivate
-                // the supervisor just made here. Keep the local status; DY365's is shown as dy_status.
-                $dyStatus = $result['data']['status'] ?? null;
-
-                if ($dyStatus !== null && strcasecmp((string) $dyStatus, (string) $localStatus) !== 0) {
-                    User::whereKey($technician->id)->update(['status' => $localStatus]);
-                }
-
-                $result['data']['dy_status'] = $dyStatus;
-                $result['data']['status'] = $localStatus;
                 $synced[] = $result['data'];
             } else {
                 $failed[] = ['id' => $technician->id, 'tech_id' => $technician->tech_id, 'username' => $technician->username, 'message' => $result['message'] ?? null];
@@ -282,6 +272,7 @@ class SupervisorController extends Controller
             'personnel_number'  => $technician->personnel_number,
             'tech_id'           => $technician->tech_id,
             'status'            => $technician->status,
+            'dy_status'         => $technician->dy_status,
             'latest_otp'        => $pending ? $technician->otp : null,
             'otp_expires_at'    => $pending ? $technician->otp_expires_at->toDateTimeString() : null,
         ];

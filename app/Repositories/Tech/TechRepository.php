@@ -720,10 +720,12 @@ class TechRepository implements TechRepositoryInterface
                         'type'             => 'tech',
                         'image'            => $tech['Image'],
                         'password'         => bcrypt($tech['Password']),
-                        'status'           => $tech['Status'],
+                        // No 'status' here: the local status is owned by supervisors/admins; DY365's value
+                        // goes to dy_status only (see TechnicianStatus).
                         'department'       => $tech['TechnicianDepartment'] ?? null,
                     ]
                 );
+                \App\Services\Technician\TechnicianStatus::applySynced($user, $tech['Status'] ?? null);
                 // $user->update(['username' => $tech['Username']] ?? $user->username ?? null);
 
                 // التعامل مع MainWarehouseId لو موجود

@@ -90,6 +90,14 @@ class SupportSupervisorController extends Controller
             'status'   => 'sometimes|in:active,inactive',
         ]);
 
+        // The phone is the supervisor's login (OTP goes to it), so changing it hands the account to whoever
+        // owns the new number: super_admin only.
+        if (isset($validated['phone'])
+            && DefaultOtp::normalizePhone($validated['phone']) !== DefaultOtp::normalizePhone((string) $supervisor->phone)
+            && ! $request->user()->hasRole('super_admin')) {
+            return response()->json(['status' => false, 'message' => "Only a super admin can change a supervisor's phone."], 403);
+        }
+
         if (isset($validated['phone'])) {
             $taken = User::whereIn('phone', SupervisorTeam::phoneVariants($validated['phone']))->whereKeyNot($supervisor->id)->exists();
 
@@ -103,7 +111,7 @@ class SupportSupervisorController extends Controller
         $before = $supervisor->only(array_keys($validated));
         $supervisor->update($validated);
 
-        // A deactivated supervisor is signed out everywhere.
+        // A deactivated supervisor is signed out everywhere (also done by the User model on any deactivation).
         if (($validated['status'] ?? null) === 'inactive') {
             $supervisor->tokens()->delete();
         }
@@ -123,7 +131,7 @@ class SupportSupervisorController extends Controller
         }
 
         $team = SupervisorTeam::technicians($supervisor)
-            ->select('id', 'username', 'phone', 'personnel_number', 'tech_id', 'technician_rec_id', 'status')
+            ->select('id', 'username', 'phone', 'personnel_number', 'tech_id', 'technician_rec_id', 'status', 'dy_status')
             ->orderBy('username')
             ->get();
 

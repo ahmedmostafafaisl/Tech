@@ -3565,9 +3565,11 @@ class NewDirectIntegrationController extends Controller
                     'type' => 'tech',
                     'image' => $tech['Image'] ?? null,
                     'password' => bcrypt($tech['Password'] ?? '00000000'),
-                    'status' => $tech['Status'] ?? 'Inactive',
+                    // No 'status' here: the local status is owned by supervisors/admins; DY365's value goes
+                    // to dy_status only (see TechnicianStatus).
                 ]
             );
+            \App\Services\Technician\TechnicianStatus::applySynced($user, $tech['Status'] ?? null);
 
             // 4️⃣ Handle Main Warehouses — now also capturing IsPrimary per
             // warehouse, keyed by warehouse.id for the sync() pivot call below.

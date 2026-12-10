@@ -97,7 +97,8 @@ Route::prefix('supervisors')->name('supervisors.')->group(function () {
     Route::put('/default-otp', [SupportSupervisorController::class, 'updateDefaultOtp'])->name('default-otp.update');
 
     Route::get('/', [SupportSupervisorController::class, 'index'])->name('index');
-    Route::post('/', [SupportSupervisorController::class, 'store'])->name('store');
+    // Creating a user and giving it the supervisor role: super_admin only.
+    Route::post('/', [SupportSupervisorController::class, 'store'])->middleware('role:super_admin')->name('store');
     Route::put('/{id}', [SupportSupervisorController::class, 'update'])->whereNumber('id')->name('update');
 
     // Team: identifiers may be a phone, personnel number or DY365 RecId

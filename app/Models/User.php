@@ -26,6 +26,7 @@ class User extends Authenticatable
         'image',
         'role',
         'status',
+        'dy_status',
         'fcm_token',
         'warehouse_id',
         'personnel_number',
@@ -37,6 +38,20 @@ class User extends Authenticatable
         'last_transfer_order_at',
     ];
 
+
+    /**
+     * Deactivating an account signs it out everywhere: whatever path sets status to inactive (admin panel,
+     * Support, supervisor panel, a script), every Sanctum token of the account is deleted in the same save.
+     * EnsureUserIsActive covers writes that bypass model events (query-builder updates).
+     */
+    protected static function booted(): void
+    {
+        static::saved(function (User $user) {
+            if ($user->wasChanged('status') && $user->status === 'inactive') {
+                $user->tokens()->delete();
+            }
+        });
+    }
 
     protected $hidden = [
         'password',
