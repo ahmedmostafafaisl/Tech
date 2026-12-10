@@ -13,6 +13,7 @@
 
 use App\Http\Controllers\Api\Supervisor\SupervisorAuthController;
 use App\Http\Controllers\Api\Supervisor\SupervisorController;
+use App\Http\Controllers\Api\Supervisor\SupervisorPaymentController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/me', [SupervisorAuthController::class, 'me'])->name('me');
@@ -33,3 +34,8 @@ Route::get('/schedule', [SupervisorController::class, 'schedule'])->name('schedu
 
 // The team's direct appointments (newest first, paginated, searchable)
 Route::get('/direct-appointments', [SupervisorController::class, 'directAppointments'])->name('direct-appointments');
+
+// Direct appointment payments of the team: list / search by reference id, view, sync a pending payment.
+Route::get('/payments', [SupervisorPaymentController::class, 'index'])->name('payments.index');
+Route::get('/payments/{paymentId}', [SupervisorPaymentController::class, 'show'])->whereNumber('paymentId')->name('payments.show');
+Route::post('/payments/{paymentId}/sync', [SupervisorPaymentController::class, 'sync'])->whereNumber('paymentId')->middleware('throttle:30,1')->name('payments.sync');
