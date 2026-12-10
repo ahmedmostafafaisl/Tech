@@ -18,8 +18,10 @@ class SyncPaymentRequest extends FormRequest
     public function rules(): array
     {
         return [
-            // TABBY/TABI, TAMARA, E-COMMERCE (ClickPay), ALINMAPAY, NEARPAY — normalised in the controller.
-            'payment_type' => ['required', 'string', 'max:50'],
+            // Optional: the payment's type is taken from direct_appointment_payments. When sent, the controller
+            // checks it against the saved type of the matched payment (TABBY/TABI, TAMARA, E-COMMERCE/CLICKPAY,
+            // ALINMAPAY, NEARPAY; any case).
+            'payment_type' => ['nullable', 'string', 'max:50'],
             'reference_id' => ['required_without:payment_id', 'nullable', 'string', 'max:255'],
             // The gateway's own id (Tabby payment id, Tamara order id, ClickPay tran_ref, AlinmaPay
             // payment id, NearPay transaction id).

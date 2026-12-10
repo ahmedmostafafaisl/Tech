@@ -39,39 +39,59 @@ class PaymentSyncController extends Controller
     {
         $validated = $request->validated();
 
-        $paymentType = DuplicatePaymentReference::normalizeType($validated['payment_type']);
-        // ClickPay is stored as payment_type "E-Commerce"; accept the gateway's own name too.
-        if ($paymentType === 'CLICKPAY') {
-            $paymentType = 'E-Commerce';
-        }
         $referenceId = isset($validated['reference_id']) ? trim($validated['reference_id']) : null;
         $gatewayId = isset($validated['payment_id']) ? trim($validated['payment_id']) : null;
+        $requestedType = isset($validated['payment_type']) && trim($validated['payment_type']) !== ''
+            ? self::serviceType($validated['payment_type'])
+            : null;
 
-        $serviceClass = self::SERVICES[$paymentType] ?? null;
-
-        if (! $serviceClass) {
-            return response()->json([
-                'status' => false,
-                'message' => "Payment type '{$validated['payment_type']}' cannot be synced: supported types are TABBY, TAMARA, E-COMMERCE, ALINMAPAY, NEARPAY.",
-            ], 422);
-        }
-
-        // ── 1) Locate the payment ────────────────────────────────────────────
-        $matches = $this->findPayments($paymentType, $referenceId, $gatewayId);
+        // ── 1) Locate the payment — by reference_id / payment_id, whatever its type ──
+        $matches = $this->findPayments($referenceId, $gatewayId);
 
         if ($matches->isEmpty()) {
             return response()->json([
                 'status' => false,
-                'message' => 'No local payment found for the given payment_type / reference_id / payment_id.',
+                'message' => 'No local payment found for the given reference_id / payment_id.',
             ], 404);
+        }
+
+        // payment_type is validated against what is saved on direct_appointment_payments: when sent, it must be
+        // the stored type of the matched payment (TABBY = TABI, CLICKPAY = E-Commerce, any case).
+        if ($requestedType !== null) {
+            $sameType = $matches->filter(fn(DirectAppointmentPayment $p) => self::serviceType($p->payment_type) === $requestedType);
+
+            if ($sameType->isEmpty()) {
+                $stored = $matches->pluck('payment_type')->unique()->values();
+
+                return response()->json([
+                    'status' => false,
+                    'message' => "payment_type '{$validated['payment_type']}' does not match the saved payment type ({$stored->implode(', ')}).",
+                    'errors' => ['payment_type' => ["The saved payment type is {$stored->implode(', ')}."]],
+                    'saved_payment_type' => $stored->count() === 1 ? $stored->first() : $stored,
+                ], 422);
+            }
+
+            $matches = $sameType->values();
         }
 
         if ($matches->count() > 1) {
             return response()->json([
                 'status' => false,
-                'message' => 'More than one payment matches these values — send both reference_id and payment_id to identify one.',
-                'matches' => $matches->map->only(['id', 'book_id', 'reference_id', 'payment_id', 'status'])->values(),
+                'message' => 'More than one payment matches these values — send both reference_id and payment_id (or payment_type) to identify one.',
+                'matches' => $matches->map->only(['id', 'book_id', 'payment_type', 'reference_id', 'payment_id', 'status'])->values(),
             ], 409);
+        }
+
+        // The type used from here on is the one saved on the payment row.
+        $paymentType = self::serviceType($matches->first()->payment_type);
+        $serviceClass = self::SERVICES[$paymentType] ?? null;
+
+        if (! $serviceClass) {
+            return response()->json([
+                'status' => false,
+                'message' => "This payment's saved type '{$matches->first()->payment_type}' cannot be synced: supported types are TABBY, TAMARA, E-COMMERCE, ALINMAPAY, NEARPAY.",
+                'saved_payment_type' => $matches->first()->payment_type,
+            ], 422);
         }
 
         /** @var DirectAppointmentPayment $payment */
@@ -151,11 +171,11 @@ class PaymentSyncController extends Controller
     }
 
     /** reference_id (with the type) is tried first; payment_id only when no reference was matched. */
-    private function findPayments(string $paymentType, ?string $referenceId, ?string $gatewayId)
+    /** Payments matching reference_id (preferred) or the gateway id, of any saved payment_type. */
+    private function findPayments(?string $referenceId, ?string $gatewayId)
     {
         if ($referenceId) {
-            $byReference = DirectAppointmentPayment::where('payment_type', $paymentType)
-                ->where('reference_id', $referenceId)
+            $byReference = DirectAppointmentPayment::where('reference_id', $referenceId)
                 ->orderByDesc('id')
                 ->get();
 
@@ -165,20 +185,25 @@ class PaymentSyncController extends Controller
         }
 
         if ($gatewayId) {
-            return DirectAppointmentPayment::where('payment_type', $paymentType)
-                ->where(function ($q) use ($gatewayId, $paymentType) {
-                    $q->where('payment_id', $gatewayId);
-
+            return DirectAppointmentPayment::where(function ($q) use ($gatewayId) {
+                $q->where('payment_id', $gatewayId)
                     // AlinmaPay keeps its per-attempt order id separately (see AlinmaPayPaymentSyncService).
-                    if ($paymentType === 'ALINMAPAY') {
-                        $q->orWhere('gateway_order_id', $gatewayId);
-                    }
-                })
+                    ->orWhere(fn($a) => $a->where('payment_type', 'ALINMAPAY')->where('gateway_order_id', $gatewayId));
+            })
                 ->orderByDesc('id')
                 ->get();
         }
 
         return collect();
+    }
+
+    /** A payment type (sent or saved) in the form SERVICES is keyed by. */
+    private static function serviceType(?string $type): string
+    {
+        $normalized = DuplicatePaymentReference::normalizeType($type);
+
+        // ClickPay is stored as payment_type "E-Commerce"; accept the gateway's own name too.
+        return $normalized === 'CLICKPAY' ? 'E-Commerce' : $normalized;
     }
 
     /** The payment's own technician, or an admin / super_admin. */
@@ -235,7 +260,7 @@ class PaymentSyncController extends Controller
                 ], 409);
             }
 
-            $usedElsewhere = DirectAppointmentPayment::where('payment_type', $paymentType)
+            $usedElsewhere = DirectAppointmentPayment::where('payment_type', $payment->payment_type)
                 ->where('payment_id', $gatewayId)
                 ->where('id', '!=', $payment->id)
                 ->lockForUpdate()
