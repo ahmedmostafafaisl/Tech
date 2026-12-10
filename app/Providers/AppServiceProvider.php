@@ -70,6 +70,7 @@ class AppServiceProvider extends ServiceProvider
     {
         $this->app->bind(AnnouncementRepositoryInterface::class, AnnouncementRepository::class);
         $this->app->bind(UserRepositoryInterface::class, UserRepository::class);
+        $this->app->bind(\App\Repositories\Interfaces\SupervisorRepositoryInterface::class, \App\Repositories\Supervisor\SupervisorRepository::class);
         $this->app->bind(AppointmentRepositoryInterface::class, AppointmentRepository::class);
         $this->app->bind(AppointmentStatusChangeRepositoryInterface::class, AppointmentStatusChangeRepository::class);
         $this->app->bind(ItemRepositoryInterface::class, ItemRepository::class);

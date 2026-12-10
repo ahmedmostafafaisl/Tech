@@ -50,6 +50,12 @@ class User extends Authenticatable
             if ($user->wasChanged('status') && $user->status === 'inactive') {
                 $user->tokens()->delete();
             }
+
+            // Any status change cancels a pending temporary-suspension restore ("restore only if untouched").
+            // A restore marks its suspension restored before saving, so it is not cancelled by its own save.
+            if ($user->wasChanged('status') && $user->type === 'tech') {
+                \App\Services\Supervisor\TechnicianStatusService::cancelOpenSuspensions((int) $user->id);
+            }
         });
     }
 

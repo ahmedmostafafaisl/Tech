@@ -33,6 +33,10 @@ class SupervisorController extends Controller
         $request->validate(['search' => 'nullable|string|max:100', 'status' => 'nullable|in:active,inactive']);
 
         $supervisor = $request->user();
+
+        // Fallback for when the scheduler is not running: restore this team's due temporary suspensions.
+        \App\Services\Supervisor\TechnicianStatusService::restoreDue(SupervisorTeam::technicians($supervisor)->pluck('id')->all());
+
         $query = SupervisorTeam::technicians($supervisor)->orderBy('username');
 
         if ($request->filled('search')) {
@@ -56,37 +60,6 @@ class SupervisorController extends Controller
         }
 
         return response()->json(['status' => true, 'count' => $technicians->count(), 'data' => $technicians->values()]);
-    }
-
-    /**
-     * PATCH /supervisor/technicians/{technicianId}/status { status: active|inactive }
-     * Deactivating also signs the technician out of the app (their tokens are revoked).
-     */
-    public function updateStatus(Request $request, int $technicianId): JsonResponse
-    {
-        $validated = $request->validate(['status' => 'required|in:active,inactive']);
-
-        $technician = SupervisorTeam::technician($request->user(), $technicianId);
-
-        if (! $technician) {
-            return response()->json(['status' => false, 'message' => 'Technician not found in your team.'], 404);
-        }
-
-        $before = $technician->status;
-        $technician->update(['status' => $validated['status']]);
-
-        if ($validated['status'] === 'inactive') {
-            $technician->tokens()->delete();
-        }
-
-        $this->log('supervisor_technician_status', 'Supervisor changed a technician\'s status', 'تغيير المشرف حالة فني', [
-            'technician_id' => $technician->id,
-            'tech_id' => $technician->tech_id,
-            'before' => $before,
-            'after' => $validated['status'],
-        ]);
-
-        return response()->json(['status' => true, 'message' => 'Status updated.', 'data' => $this->technicianRow($technician->fresh(), withOtp: false)]);
     }
 
     /**
@@ -152,101 +125,6 @@ class SupervisorController extends Controller
         }
 
         return response()->json(['status' => true, 'date' => $validated['date'], 'data' => $schedule]);
-    }
-
-    /**
-     * GET /supervisor/direct-appointments { technician_id?, search?, status?, from_date?, to_date?, page?, per_page? }
-     * The team's direct appointments (one technician with technician_id), newest first, paginated, with
-     * payments and lines. search matches book_id, sales_order_id, customer phone / id.
-     */
-    public function directAppointments(Request $request): JsonResponse
-    {
-        $request->validate([
-            'technician_id' => 'nullable|integer',
-            'search'        => 'nullable|string|max:100',
-            'status'        => 'nullable|string',
-            'from_date'     => 'nullable|date_format:Y-m-d',
-            'to_date'       => 'nullable|date_format:Y-m-d|after_or_equal:from_date',
-            'page'          => 'nullable|integer|min:1',
-            'per_page'      => 'nullable|integer|min:1|max:100',
-        ]);
-
-        $supervisor = $request->user();
-
-        if ($request->filled('technician_id')) {
-            $technician = SupervisorTeam::technician($supervisor, (int) $request->technician_id);
-
-            if (! $technician) {
-                return response()->json(['status' => false, 'message' => 'Technician not found in your team.'], 404);
-            }
-
-            $techIds = collect([(string) $technician->tech_id]);
-        } else {
-            $techIds = SupervisorTeam::techIds($supervisor);
-        }
-
-        // Appointment columns only — no relations. Payments and lines: GET /direct-appointments/{id}.
-        $query = DirectAppointment::query()->whereIn('tech_id', $techIds->all());
-
-        if ($request->filled('search')) {
-            $term = trim($request->search);
-            $query->where(fn($q) => $q->where('book_id', 'like', "%{$term}%")
-                ->orWhere('sales_order_id', 'like', "%{$term}%")
-                ->orWhere('customer_phone', 'like', "%{$term}%")
-                ->orWhere('customer_id', $term));
-        }
-
-        if ($request->filled('status')) {
-            $query->where('status', $request->status);
-        }
-
-        if ($request->filled('from_date')) {
-            $query->where('created_at', '>=', Carbon::parse($request->from_date)->startOfDay());
-        }
-
-        if ($request->filled('to_date')) {
-            $query->where('created_at', '<=', Carbon::parse($request->to_date)->endOfDay());
-        }
-
-        $paginator = $query->orderByDesc('created_at')->orderByDesc('id')
-            ->paginate((int) ($request->per_page ?: 20), ['*'], 'page', (int) ($request->page ?: 1));
-
-        return response()->json([
-            'status' => true,
-            'data' => [
-                // setAppends([]): related_appointment queries the lines per row; it is in the single view.
-                'items' => collect($paginator->items())->each->setAppends([])->values(),
-                'pagination' => [
-                    'current_page' => $paginator->currentPage(),
-                    'total_pages'  => $paginator->lastPage(),
-                    'per_page'     => $paginator->perPage(),
-                    'total_items'  => $paginator->total(),
-                ],
-            ],
-        ]);
-    }
-
-    /**
-     * GET /api/supervisor/direct-appointments/{appointment} — one appointment of the team with its payments and
-     * lines. {appointment} is the appointment id or its book_id (e.g. APP001765741).
-     */
-    public function showDirectAppointment(Request $request, string $appointment): JsonResponse
-    {
-        $techIds = SupervisorTeam::techIds($request->user());
-
-        $found = DirectAppointment::with(['payments', 'lines'])
-            ->whereIn('tech_id', $techIds->all())
-            ->where(fn($q) => ctype_digit($appointment)
-                ? $q->whereKey((int) $appointment)->orWhere('book_id', $appointment)
-                : $q->where('book_id', $appointment))
-            ->orderByDesc('id')
-            ->first();
-
-        if (! $found) {
-            return response()->json(['status' => false, 'message' => 'Direct appointment not found in your team.'], 404);
-        }
-
-        return response()->json(['status' => true, 'data' => $found]);
     }
 
     /**

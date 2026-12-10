@@ -92,6 +92,10 @@ Route::prefix('settings')->name('settings.')->group(function () {
 
 // ── Supervisors and their teams ────────────────────────────────────────────────
 Route::prefix('supervisors')->name('supervisors.')->group(function () {
+    // Supervisor-panel thresholds for Needs Attention / alerts
+    Route::get('/alert-settings', [\App\Http\Controllers\Api\Support\SupportSupervisorPanelController::class, 'alertSettings'])->name('alert-settings.show');
+    Route::put('/alert-settings', [\App\Http\Controllers\Api\Support\SupportSupervisorPanelController::class, 'updateAlertSettings'])->name('alert-settings.update');
+
     // Supervisor default OTP (separate from the technicians' default OTP)
     Route::get('/default-otp', [SupportSupervisorController::class, 'defaultOtp'])->name('default-otp.show');
     Route::put('/default-otp', [SupportSupervisorController::class, 'updateDefaultOtp'])->name('default-otp.update');
@@ -118,4 +122,17 @@ Route::prefix('technicians')->name('technicians.')->group(function () {
     Route::get('/dynamics', [SupportTechnicianController::class, 'dynamics'])->name('dynamics');
     Route::post('/sync', [SupportTechnicianController::class, 'syncAll'])->name('sync-all');
     Route::post('/{techId}/sync', [SupportTechnicianController::class, 'syncOne'])->name('sync-one');
+});
+
+// Supervisors' private notes on a technician (visible to the author, Support and super_admin only)
+Route::get('/technicians/{technicianId}/supervisor-notes', [\App\Http\Controllers\Api\Support\SupportSupervisorPanelController::class, 'technicianNotes'])->whereNumber('technicianId')->name('technicians.supervisor-notes');
+
+// Supervisor support tickets: queue, assign, work, reply; response-time metrics
+Route::prefix('tickets')->name('tickets.')->group(function () {
+    Route::get('/', [\App\Http\Controllers\Api\Support\SupportTicketController::class, 'index'])->name('index');
+    Route::get('/metrics', [\App\Http\Controllers\Api\Support\SupportTicketController::class, 'metrics'])->name('metrics');
+    Route::get('/{ticketId}', [\App\Http\Controllers\Api\Support\SupportTicketController::class, 'show'])->whereNumber('ticketId')->name('show');
+    Route::post('/{ticketId}/assign', [\App\Http\Controllers\Api\Support\SupportTicketController::class, 'assign'])->whereNumber('ticketId')->name('assign');
+    Route::post('/{ticketId}/status', [\App\Http\Controllers\Api\Support\SupportTicketController::class, 'status'])->whereNumber('ticketId')->name('status');
+    Route::post('/{ticketId}/messages', [\App\Http\Controllers\Api\Support\SupportTicketController::class, 'reply'])->whereNumber('ticketId')->name('reply');
 });

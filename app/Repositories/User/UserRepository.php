@@ -314,6 +314,12 @@ class UserRepository implements UserRepositoryInterface
 
     public function findByPhone($phone)
     {
+        // A temporary suspension whose end date has passed is restored here too, so the technician can sign in
+        // even if the scheduler has not run yet (restores only if untouched — see TechnicianStatusService).
+        $suspendedId = User::where('phone', $phone)->where('status', 'inactive')->value('id');
+        if ($suspendedId) {
+            \App\Services\Supervisor\TechnicianStatusService::restoreDue([(int) $suspendedId]);
+        }
 
         return User::where('phone', $phone)->where('status', 'active')->first();
     }

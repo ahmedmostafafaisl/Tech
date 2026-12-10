@@ -42,6 +42,11 @@ class Kernel extends ConsoleKernel
         $schedule->command('invoices:retry-pending-links')->timezone('Asia/Riyadh')->dailyAt('05:00')->withoutOverlapping();
 
         $schedule->command('invoice-whatsapp:retry-failed-messages')->timezone('Asia/Riyadh')->dailyAt('01:00')->withoutOverlapping();
+
+        // Supervisor panel (needs `php artisan schedule:run` every minute on the server)
+        $schedule->command('supervisors:scan-alerts')->everyFiveMinutes()->withoutOverlapping();
+        $schedule->command('supervisors:restore-suspensions')->everyFiveMinutes()->withoutOverlapping();
+        $schedule->command('supervisors:daily-summary')->timezone('Asia/Riyadh')->dailyAt('21:00')->withoutOverlapping();
     }
 
     /**
@@ -55,6 +60,9 @@ class Kernel extends ConsoleKernel
         \App\Console\Commands\DyEnvironmentSwitch::class,
         \App\Console\Commands\SendAppointmentResponseToDyCommand::class,
         \App\Console\Commands\DefaultOtpCommand::class,
+        \App\Console\Commands\Supervisor\ScanSupervisorAlertsCommand::class,
+        \App\Console\Commands\Supervisor\RestoreTechnicianSuspensionsCommand::class,
+        \App\Console\Commands\Supervisor\SupervisorDailySummaryCommand::class,
         \App\Console\Commands\TamaraWebhookRegisterCommand::class,
         \App\Console\Commands\TamaraWebhookDeleteCommand::class,
         \App\Console\Commands\SyncCustomers::class,

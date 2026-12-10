@@ -361,21 +361,11 @@ class SupportDirectAppointmentController extends Controller
             return response()->json(['status' => false, 'message' => 'Direct appointment not found.'], 404);
         }
 
-        if ($appointment->dy_attachment_status === 'sending') {
-            return response()->json(['status' => false, 'message' => 'Attachments are being sent right now.'], 409);
-        }
-
-        // The background command skips an appointment marked done; a resend must be able to send it again.
-        if ($appointment->dy_attachment_status === 'done') {
-            $appointment->update(['dy_attachment_status' => 'queued']);
-        }
-
         try {
-            $payload = $request->boolean('rebuild')
-                ? $attachments->rebuildAndQueueFromCompleteForm($appointment->fresh())
-                : $attachments->resendByAppointment($appointment->fresh());
-        } catch (\Throwable $e) {
-            return response()->json(['status' => false, 'message' => $e->getMessage()], 422);
+            $payload = app(\App\Services\Support\AppointmentResendService::class)
+                ->resendAttachments($appointment, $request->boolean('rebuild'));
+        } catch (\App\Exceptions\ActionRefusedException $e) {
+            return $e->render();
         }
 
         $this->log('support_resend_attachments', 'Support re-sent attachments to DY365', 'إعادة إرسال المرفقات من الدعم', [
@@ -412,11 +402,11 @@ class SupportDirectAppointmentController extends Controller
             return response()->json(['status' => false, 'message' => 'No phone on the appointment — send "phone".'], 422);
         }
 
-        if (! \App\Models\Setting::isActive('new_invoice_whatsapp_active', true)) {
-            return response()->json(['status' => false, 'message' => 'Sending invoices via WhatsApp is currently disabled (new_invoice_whatsapp_active).'], 503);
+        try {
+            app(\App\Services\Support\AppointmentResendService::class)->resendInvoice($appointment, (string) $phone);
+        } catch (\App\Exceptions\ActionRefusedException $e) {
+            return $e->render();
         }
-
-        \App\Jobs\SendInvoiceWhatsAppMessageJob::dispatch((string) $appointment->book_id, (string) $phone);
 
         $this->log('support_resend_invoice', 'Support re-sent an invoice', 'إعادة إرسال الفاتورة من الدعم', [
             'appointment_id' => $appointment->id,

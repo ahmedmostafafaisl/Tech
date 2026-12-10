@@ -20,7 +20,7 @@ class TokenRevocationTest extends SecurityTestCase
         $this->withToken($techToken)->getJson('/api/user')->assertOk();
 
         $this->withToken($this->tokenFor($supervisor))
-            ->patchJson("/api/supervisor/technicians/{$tech->id}/status", ['status' => 'inactive'])
+            ->patchJson("/api/supervisor/technicians/{$tech->id}/status", ['status' => 'inactive', 'reason' => 'Test deactivation'])
             ->assertOk();
 
         $this->withToken($techToken)->getJson('/api/user')->assertUnauthorized();

@@ -103,7 +103,7 @@ class TechnicianStatusOwnershipTest extends SecurityTestCase
         $this->addToTeam($supervisor, $tech);
 
         $this->withToken($this->tokenFor($supervisor))
-            ->patchJson("/api/supervisor/technicians/{$tech->id}/status", ['status' => 'inactive'])
+            ->patchJson("/api/supervisor/technicians/{$tech->id}/status", ['status' => 'inactive', 'reason' => 'Test deactivation'])
             ->assertOk();
 
         app(TechRepository::class)->syncTechnicians([$this->dyTech(900006, 'Active')]);

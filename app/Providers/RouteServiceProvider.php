@@ -24,6 +24,11 @@ class RouteServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        // Supervisor panel limits, per supervisor: reads, actions that reach DY365 / gateways / WhatsApp, exports.
+        RateLimiter::for('supervisor-read', fn(Request $request) => Limit::perMinute(120)->by('sv-read:' . ($request->user()?->id ?: $request->ip())));
+        RateLimiter::for('supervisor-action', fn(Request $request) => Limit::perMinute(20)->by('sv-action:' . ($request->user()?->id ?: $request->ip())));
+        RateLimiter::for('supervisor-export', fn(Request $request) => Limit::perMinute(5)->by('sv-export:' . ($request->user()?->id ?: $request->ip())));
+
         RateLimiter::for('api', function (Request $request) {
             return Limit::perMinute(150)->by($request->user()?->id ?: $request->ip());
         });
@@ -48,7 +53,7 @@ class RouteServiceProvider extends ServiceProvider
             });
 
             // Supervisor panel: /api/supervisor/*, for users with the "supervisor" role.
-            Route::middleware(['api', 'auth:sanctum', 'role:supervisor'])
+            Route::middleware(['api', 'auth:sanctum', 'role:supervisor', 'throttle:supervisor-read'])
                 ->prefix('api/supervisor')
                 ->name('supervisor.')
                 ->group(base_path('routes/supervisor.php'));
