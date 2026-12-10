@@ -39,6 +39,20 @@ class RouteServiceProvider extends ServiceProvider
                 ->post('login', [\App\Http\Controllers\Api\Support\SupportAuthController::class, 'login'])
                 ->name('support.login');
 
+            // Supervisor login (public): phone -> OTP -> token. 5 OTP requests / 10 verifications a minute per IP.
+            Route::middleware('api')->prefix('api/supervisor/auth')->name('supervisor.auth.')->group(function () {
+                Route::post('send-otp', [\App\Http\Controllers\Api\Supervisor\SupervisorAuthController::class, 'sendOtp'])
+                    ->middleware('throttle:5,1')->name('send-otp');
+                Route::post('verify-otp', [\App\Http\Controllers\Api\Supervisor\SupervisorAuthController::class, 'verifyOtp'])
+                    ->middleware('throttle:10,1')->name('verify-otp');
+            });
+
+            // Supervisor panel: /api/supervisor/*, for users with the "supervisor" role.
+            Route::middleware(['api', 'auth:sanctum', 'role:supervisor'])
+                ->prefix('api/supervisor')
+                ->name('supervisor.')
+                ->group(base_path('routes/supervisor.php'));
+
             // Support panel: /api/support/*, for users with the "support" (or super_admin) role.
             Route::middleware(['api', 'auth:sanctum', 'role:support|super_admin'])
                 ->prefix('api/support')

@@ -20,6 +20,7 @@ use App\Http\Controllers\Api\Support\SupportAuthController;
 use App\Http\Controllers\Api\Support\SupportPaymentAndLineController;
 use App\Http\Controllers\Api\Support\SupportSerialController;
 use App\Http\Controllers\Api\Support\SupportSettingsController;
+use App\Http\Controllers\Api\Support\SupportSupervisorController;
 use App\Http\Controllers\Api\Support\SupportTechnicianController;
 use Illuminate\Support\Facades\Route;
 
@@ -87,6 +88,22 @@ Route::prefix('settings')->name('settings.')->group(function () {
     Route::post('/otp-default/phones', [DefaultOtpAllowlistController::class, 'store'])->name('otp.phones.add');
     Route::delete('/otp-default/phones', [DefaultOtpSettingsController::class, 'removePhones'])->name('otp.phones.remove');
     Route::put('/otp-default/apply-to-all', [DefaultOtpSettingsController::class, 'updateApplyToAll'])->name('otp.apply-to-all');
+});
+
+// ── Supervisors and their teams ────────────────────────────────────────────────
+Route::prefix('supervisors')->name('supervisors.')->group(function () {
+    // Supervisor default OTP (separate from the technicians' default OTP)
+    Route::get('/default-otp', [SupportSupervisorController::class, 'defaultOtp'])->name('default-otp.show');
+    Route::put('/default-otp', [SupportSupervisorController::class, 'updateDefaultOtp'])->name('default-otp.update');
+
+    Route::get('/', [SupportSupervisorController::class, 'index'])->name('index');
+    Route::post('/', [SupportSupervisorController::class, 'store'])->name('store');
+    Route::put('/{id}', [SupportSupervisorController::class, 'update'])->whereNumber('id')->name('update');
+
+    // Team: identifiers may be a phone, personnel number or DY365 RecId
+    Route::get('/{id}/technicians', [SupportSupervisorController::class, 'team'])->whereNumber('id')->name('team');
+    Route::post('/{id}/technicians', [SupportSupervisorController::class, 'assign'])->whereNumber('id')->name('team.assign');
+    Route::delete('/{id}/technicians', [SupportSupervisorController::class, 'unassign'])->whereNumber('id')->name('team.unassign');
 });
 
 // ── DY365 environments ─────────────────────────────────────────────────────────
