@@ -33,6 +33,12 @@ class RouteServiceProvider extends ServiceProvider
                 ->prefix('api')
                 ->group(base_path('routes/api.php'));
 
+            // Support panel login (public; brute-force limited to 10 attempts a minute per IP).
+            Route::middleware(['api', 'throttle:10,1'])
+                ->prefix('api/support')
+                ->post('login', [\App\Http\Controllers\Api\Support\SupportAuthController::class, 'login'])
+                ->name('support.login');
+
             // Support panel: /api/support/*, for users with the "support" (or super_admin) role.
             Route::middleware(['api', 'auth:sanctum', 'role:support|super_admin'])
                 ->prefix('api/support')

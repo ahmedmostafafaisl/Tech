@@ -14,7 +14,7 @@ class ListDyPaymentLinksRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'payment_method'       => ['nullable', 'string', 'in:tabby,tamara,clickpay'],
+            'payment_method'       => ['nullable', 'string', 'in:tabby,tamara,clickpay,alinmapay'],
             'status'               => ['nullable', 'string'],
             'book_id'              => ['nullable', 'string'],
             'customer_account'     => ['nullable', 'string'],

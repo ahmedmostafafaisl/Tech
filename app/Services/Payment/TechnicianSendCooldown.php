@@ -37,6 +37,12 @@ class TechnicianSendCooldown
             return null;
         }
 
+        // Support override for one appointment (see allowOnce()): every cooldown check passes this
+        // appointment's own book_id as $excludeBookId, so this single line covers all of them.
+        if ($excludeBookId && self::hasOverride($excludeBookId)) {
+            return null;
+        }
+
         $lastSentAt = $this->lastSentAt((string) $techId, $excludeBookId);
 
         if ($lastSentAt === null) {
@@ -52,6 +58,32 @@ class TechnicianSendCooldown
      * Most recent moment a send to DY finished (done:) or started
      * (running:) for this technician.
      */
+    /** How long a Support cooldown override for one appointment lasts. */
+    public const OVERRIDE_MINUTES = 120;
+
+    private static function overrideKey(string $bookId): string
+    {
+        return "support_cooldown_override:{$bookId}";
+    }
+
+    /**
+     * Lets this one appointment skip the technician cooldown for OVERRIDE_MINUTES (Support panel). Other
+     * appointments of the same technician still wait as usual. 120 minutes covers the final sender's own
+     * maximum wait, so an appointment already queued behind the cooldown is released too.
+     */
+    public static function allowOnce(string $bookId): \DateTimeInterface
+    {
+        $until = now()->addMinutes(self::OVERRIDE_MINUTES);
+        \Illuminate\Support\Facades\Cache::put(self::overrideKey($bookId), $until->toDateTimeString(), $until);
+
+        return $until;
+    }
+
+    public static function hasOverride(string $bookId): bool
+    {
+        return \Illuminate\Support\Facades\Cache::has(self::overrideKey($bookId));
+    }
+
     public function lastSentAt(string $techId, ?string $excludeBookId = null): ?Carbon
     {
         $latest = null;

@@ -14,9 +14,18 @@ use App\Http\Controllers\Api\Payment\DirectAppointmentPaymentController;
 use App\Http\Controllers\Api\Payment\PaymentSyncController;
 use App\Http\Controllers\Api\Support\SupportDirectAppointmentController;
 use App\Http\Controllers\Api\Support\SupportInvoiceController;
+use App\Http\Controllers\Api\Settings\DefaultOtpAllowlistController;
+use App\Http\Controllers\Api\Settings\DefaultOtpSettingsController;
+use App\Http\Controllers\Api\Support\SupportAuthController;
 use App\Http\Controllers\Api\Support\SupportPaymentAndLineController;
+use App\Http\Controllers\Api\Support\SupportSerialController;
+use App\Http\Controllers\Api\Support\SupportSettingsController;
 use App\Http\Controllers\Api\Support\SupportTechnicianController;
 use Illuminate\Support\Facades\Route;
+
+// ── Session (login itself is public — see RouteServiceProvider: POST /api/support/login) ──
+Route::get('/me', [SupportAuthController::class, 'me'])->name('me');
+Route::post('/logout', [SupportAuthController::class, 'logout'])->name('logout');
 
 // ── Direct appointments ────────────────────────────────────────────────────────
 Route::prefix('direct-appointments')->name('direct-appointments.')->group(function () {
@@ -33,6 +42,23 @@ Route::prefix('direct-appointments')->name('direct-appointments.')->group(functi
     Route::post('/{id}/payments', [SupportPaymentAndLineController::class, 'storePayment'])->whereNumber('id')->name('payments.store');
     Route::put('/{id}/lines/{lineId}', [SupportPaymentAndLineController::class, 'updateLine'])->whereNumber(['id', 'lineId'])->name('lines.update');
 
+    // Serials (on the appointment's transaction lines)
+    Route::get('/{id}/serials', [SupportSerialController::class, 'index'])->whereNumber('id')->name('serials.index');
+    Route::post('/{id}/lines/{lineId}/serials', [SupportSerialController::class, 'store'])->whereNumber(['id', 'lineId'])->name('serials.store');
+    Route::put('/{id}/serials/{serialId}', [SupportSerialController::class, 'update'])->whereNumber(['id', 'serialId'])->name('serials.update');
+    Route::delete('/{id}/serials/{serialId}', [SupportSerialController::class, 'destroy'])->whereNumber(['id', 'serialId'])->name('serials.destroy');
+
+    // Stuck completion / cooldown
+    Route::post('/{id}/unblock', [SupportDirectAppointmentController::class, 'unblock'])->whereNumber('id')->name('unblock');
+    Route::post('/{id}/clear-cooldown', [SupportDirectAppointmentController::class, 'clearCooldown'])->whereNumber('id')->name('clear-cooldown');
+
+    // Re-send to DY365 / the customer
+    Route::post('/{id}/resend-attachments', [SupportDirectAppointmentController::class, 'resendAttachments'])->whereNumber('id')->name('resend-attachments');
+    Route::post('/{id}/resend-invoice', [SupportDirectAppointmentController::class, 'resendInvoice'])->whereNumber('id')->name('resend-invoice');
+
+    // Logs: who changed what, technician actions, DY365 requests/responses
+    Route::get('/{id}/logs', [SupportDirectAppointmentController::class, 'logs'])->whereNumber('id')->name('logs');
+
     // Invoice
     Route::get('/{id}/invoice', [SupportInvoiceController::class, 'show'])->whereNumber('id')->name('invoice.show');
     Route::post('/{id}/invoice/regenerate', [SupportInvoiceController::class, 'regenerate'])->whereNumber('id')->name('invoice.regenerate');
@@ -43,6 +69,25 @@ Route::prefix('direct-appointments')->name('direct-appointments.')->group(functi
 Route::put('/payments/{directAppointmentPayment}', [DirectAppointmentPaymentController::class, 'update'])->name('payments.update');
 // Re-check a gateway payment (Tabby, Tamara, ClickPay, AlinmaPay, NearPay).
 Route::post('/payments/sync', [PaymentSyncController::class, 'sync'])->name('payments.sync');
+
+// DY365 payment links (Tabby / Tamara / AlinmaPay) and their status — filters: payment_method, status,
+// book_id, phone, dy_reference_id, payment_reference_id, date_from/date_to, search, page/per_page.
+Route::get('/payment-links', [DyController::class, 'listPaymentLinks'])->name('payment-links.index');
+
+// ── Settings ───────────────────────────────────────────────────────────────────
+Route::prefix('settings')->name('settings.')->group(function () {
+    Route::get('/', [SupportSettingsController::class, 'index'])->name('index');
+    Route::put('/appointment-cooldown', [SupportSettingsController::class, 'updateCooldown'])->name('cooldown');
+    Route::put('/update-version', [SupportSettingsController::class, 'updateVersion'])->name('update-version');
+
+    // Default OTP (same controllers as /settings/otp-default)
+    Route::get('/otp-default', [DefaultOtpSettingsController::class, 'show'])->name('otp.show');
+    Route::put('/otp-default/switch', [DefaultOtpSettingsController::class, 'updateSwitch'])->name('otp.switch');
+    Route::put('/otp-default/code', [DefaultOtpSettingsController::class, 'updateCode'])->name('otp.code');
+    Route::post('/otp-default/phones', [DefaultOtpAllowlistController::class, 'store'])->name('otp.phones.add');
+    Route::delete('/otp-default/phones', [DefaultOtpSettingsController::class, 'removePhones'])->name('otp.phones.remove');
+    Route::put('/otp-default/apply-to-all', [DefaultOtpSettingsController::class, 'updateApplyToAll'])->name('otp.apply-to-all');
+});
 
 // ── DY365 environments ─────────────────────────────────────────────────────────
 Route::get('/environments', [DyController::class, 'getDyEnvironments'])->name('environments.index');

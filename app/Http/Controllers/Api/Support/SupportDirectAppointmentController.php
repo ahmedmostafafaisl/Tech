@@ -231,6 +231,265 @@ class SupportDirectAppointmentController extends Controller
         return response()->json($result, ($result['status'] ?? false) ? 200 : 422);
     }
 
+    /** Markers that mean "stopped, can be retried" — cleared by unblock(). */
+    private const RETRYABLE_MARKERS = ['blocked:', 'failed:', 'exception:', 'stopped:'];
+
+    /** A running: marker newer than this is treated as a send still in progress. */
+    private const RUNNING_STALE_MINUTES = 10;
+
+    /**
+     * POST /support/direct-appointments/{id}/unblock { clear_cooldown?, force? }
+     * Clears a blocked / failed / exception / stopped completion marker, or a running: marker older than
+     * RUNNING_STALE_MINUTES (a recent one is a send still in progress — the final step re-stamps running: while
+     * it waits — so it needs "force": true). A done: marker (already in DY365) is never cleared here; use
+     * resend-completion for that. With "clear_cooldown": true it also lets this appointment skip the
+     * technician cooldown (see clearCooldown()). Nothing is sent to DY365 by this call.
+     */
+    public function unblock(Request $request, int $id): JsonResponse
+    {
+        $request->validate(['clear_cooldown' => 'sometimes|boolean', 'force' => 'sometimes|boolean']);
+
+        $appointment = DirectAppointment::find($id);
+
+        if (! $appointment) {
+            return response()->json(['status' => false, 'message' => 'Direct appointment not found.'], 404);
+        }
+
+        $marker = (string) $appointment->complete_v2_calling;
+
+        if (str_starts_with($marker, 'done:')) {
+            return response()->json([
+                'status' => false,
+                'message' => 'This appointment was already sent to DY365 (done). Use resend-completion to send it again.',
+                'marker' => $marker,
+            ], 409);
+        }
+
+        if (str_starts_with($marker, 'running:') && ! $request->boolean('force')) {
+            try {
+                $startedAt = Carbon::parse(substr($marker, strlen('running:')));
+            } catch (\Throwable) {
+                $startedAt = null;
+            }
+
+            if ($startedAt && $startedAt->diffInMinutes(now()) < self::RUNNING_STALE_MINUTES) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'A send to DY365 started ' . $startedAt->diffForHumans() . ' and may still be running. Send "force": true to clear it anyway.',
+                    'marker' => $marker,
+                ], 409);
+            }
+        }
+
+        $clearable = $marker === ''
+            || str_starts_with($marker, 'running:')
+            || collect(self::RETRYABLE_MARKERS)->contains(fn($m) => str_starts_with($marker, $m));
+
+        if (! $clearable) {
+            return response()->json(['status' => false, 'message' => "Unknown completion marker '{$marker}' — not changed.", 'marker' => $marker], 409);
+        }
+
+        if ($marker !== '') {
+            $appointment->update(['complete_v2_calling' => null, 'complete_flag' => 0]);
+        }
+
+        $overrideUntil = $request->boolean('clear_cooldown')
+            ? \App\Services\Payment\TechnicianSendCooldown::allowOnce((string) $appointment->book_id)
+            : null;
+
+        $this->log('support_unblock_completion', 'Support cleared a completion marker', 'إلغاء إيقاف الإكمال من الدعم', [
+            'appointment_id' => $appointment->id,
+            'book_id' => $appointment->book_id,
+            'previous_marker' => $marker ?: null,
+            'cooldown_override_until' => $overrideUntil?->format('Y-m-d H:i:s'),
+            'forced' => $request->boolean('force'),
+        ]);
+
+        return response()->json([
+            'status' => true,
+            'message' => $marker === '' ? 'No completion marker to clear.' : 'Completion marker cleared — the appointment can be sent again.',
+            'data' => [
+                'previous_marker' => $marker ?: null,
+                'cooldown_override_until' => $overrideUntil?->format('Y-m-d H:i:s'),
+            ],
+        ]);
+    }
+
+    /**
+     * POST /support/direct-appointments/{id}/clear-cooldown
+     * Lets this one appointment skip its technician's cooldown (appointment_cooldown_minutes) for the next
+     * TechnicianSendCooldown::OVERRIDE_MINUTES — every check honours it: complete-appointment,
+     * store-attachments, form submit, dashboard / Support resend, the retry job and the final sender. The
+     * technician's other appointments still wait as usual.
+     */
+    public function clearCooldown(int $id): JsonResponse
+    {
+        $appointment = DirectAppointment::find($id);
+
+        if (! $appointment) {
+            return response()->json(['status' => false, 'message' => 'Direct appointment not found.'], 404);
+        }
+
+        $until = \App\Services\Payment\TechnicianSendCooldown::allowOnce((string) $appointment->book_id);
+
+        $this->log('support_clear_cooldown', 'Support cleared the cooldown for an appointment', 'إلغاء مهلة الفني لموعد من الدعم', [
+            'appointment_id' => $appointment->id,
+            'book_id' => $appointment->book_id,
+            'tech_id' => $appointment->tech_id,
+            'until' => $until->format('Y-m-d H:i:s'),
+        ]);
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Cooldown cleared for this appointment.',
+            'data' => ['until' => $until->format('Y-m-d H:i:s')],
+        ]);
+    }
+
+    /**
+     * POST /support/direct-appointments/{id}/resend-attachments { rebuild? }
+     * Sends the appointment's attachments to DY365 again (in the background). Reuses the stored attachment
+     * body; "rebuild": true builds it again from the latest completion form first.
+     */
+    public function resendAttachments(Request $request, int $id, \App\Services\Dynamics\DynamicsAttachmentPayloadService $attachments): JsonResponse
+    {
+        $request->validate(['rebuild' => 'sometimes|boolean']);
+
+        $appointment = DirectAppointment::find($id);
+
+        if (! $appointment) {
+            return response()->json(['status' => false, 'message' => 'Direct appointment not found.'], 404);
+        }
+
+        if ($appointment->dy_attachment_status === 'sending') {
+            return response()->json(['status' => false, 'message' => 'Attachments are being sent right now.'], 409);
+        }
+
+        // The background command skips an appointment marked done; a resend must be able to send it again.
+        if ($appointment->dy_attachment_status === 'done') {
+            $appointment->update(['dy_attachment_status' => 'queued']);
+        }
+
+        try {
+            $payload = $request->boolean('rebuild')
+                ? $attachments->rebuildAndQueueFromCompleteForm($appointment->fresh())
+                : $attachments->resendByAppointment($appointment->fresh());
+        } catch (\Throwable $e) {
+            return response()->json(['status' => false, 'message' => $e->getMessage()], 422);
+        }
+
+        $this->log('support_resend_attachments', 'Support re-sent attachments to DY365', 'إعادة إرسال المرفقات من الدعم', [
+            'appointment_id' => $appointment->id,
+            'book_id' => $appointment->book_id,
+            'rebuild' => $request->boolean('rebuild'),
+        ]);
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Attachments queued for DY365.',
+            'data' => ['dy_attachment_status' => 'queued', 'payload' => $payload],
+        ]);
+    }
+
+    /**
+     * POST /support/direct-appointments/{id}/resend-invoice { phone? }
+     * Sends the invoice to the customer again by WhatsApp — the same job /invoice/send-link starts. phone
+     * defaults to the appointment's customer phone.
+     */
+    public function resendInvoice(Request $request, int $id): JsonResponse
+    {
+        $request->validate(['phone' => 'nullable|string|max:50']);
+
+        $appointment = DirectAppointment::find($id);
+
+        if (! $appointment) {
+            return response()->json(['status' => false, 'message' => 'Direct appointment not found.'], 404);
+        }
+
+        $phone = $request->input('phone') ?: $appointment->customer_phone;
+
+        if (! $phone) {
+            return response()->json(['status' => false, 'message' => 'No phone on the appointment — send "phone".'], 422);
+        }
+
+        if (! \App\Models\Setting::isActive('new_invoice_whatsapp_active', true)) {
+            return response()->json(['status' => false, 'message' => 'Sending invoices via WhatsApp is currently disabled (new_invoice_whatsapp_active).'], 503);
+        }
+
+        \App\Jobs\SendInvoiceWhatsAppMessageJob::dispatch((string) $appointment->book_id, (string) $phone);
+
+        $this->log('support_resend_invoice', 'Support re-sent an invoice', 'إعادة إرسال الفاتورة من الدعم', [
+            'appointment_id' => $appointment->id,
+            'book_id' => $appointment->book_id,
+            'phone' => $phone,
+        ]);
+
+        return response()->json(['status' => true, 'message' => 'Invoice queued for WhatsApp.', 'data' => ['phone' => $phone]], 202);
+    }
+
+    /**
+     * GET /support/direct-appointments/{id}/logs
+     * Everything recorded about this appointment: who changed what (user_logs), the technician's actions on
+     * it (technician_appointment_logs), the requests/responses exchanged with DY365 for completion and
+     * attachments, and the amount-mismatch issues.
+     */
+    public function logs(Request $request, int $id): JsonResponse
+    {
+        $request->validate(['limit' => 'nullable|integer|min:1|max:500']);
+        $limit = (int) ($request->input('limit') ?: 100);
+
+        $appointment = DirectAppointment::find($id);
+
+        if (! $appointment) {
+            return response()->json(['status' => false, 'message' => 'Direct appointment not found.'], 404);
+        }
+
+        $bookId = (string) $appointment->book_id;
+
+        $userLogs = \App\Models\UserLog::with('user:id,username,email')
+            // body is a JSON column (MySQL normalises its formatting), so match by JSON path, not text.
+            ->where(function ($q) use ($appointment, $bookId) {
+                $q->where('body->book_id', $bookId)
+                    ->orWhere('body->appointment_id', $appointment->id);
+
+                if ($appointment->sales_order_id) {
+                    $q->orWhere('body->sales_order_id', $appointment->sales_order_id);
+                }
+            })
+            ->latest('id')->limit($limit)->get();
+
+        $technicianLogs = \App\Models\TechnicianAppointmentLog::where('book_id', $bookId)
+            ->latest('id')->limit($limit)->get();
+
+        $completeIssues = \App\Models\CompleteIssue::where('book_id', $bookId)
+            ->orWhere('appointment_id', $appointment->id)
+            ->latest('id')->limit($limit)->get();
+
+        $decode = fn($v) => is_string($v) ? (json_decode($v, true) ?? $v) : $v;
+
+        return response()->json([
+            'status' => true,
+            'data' => [
+                'book_id' => $bookId,
+                'user_logs' => $userLogs,
+                'technician_logs' => $technicianLogs,
+                'dy365' => [
+                    'completion' => [
+                        'marker'   => $appointment->complete_v2_calling,
+                        'request'  => $decode($appointment->dy_body),
+                        'response' => $decode($appointment->dy_response),
+                    ],
+                    'attachments' => [
+                        'status'   => $appointment->dy_attachment_status,
+                        'request'  => $decode($appointment->dy_attachment_body),
+                        'response' => $decode($appointment->dy_attachment_response),
+                    ],
+                    'amount_issues' => $completeIssues,
+                ],
+            ],
+        ]);
+    }
+
     /**
      * GET /support/direct-appointments/{id}/eligibility
      * Dry run of the completion pre-check: shows whether the appointment can be sent to DY365 and, if not, why
