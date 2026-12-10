@@ -519,7 +519,10 @@ class DyService
     // get technicians // done
     public function getTechnicians(array $payload = [])
     {
-        $payload = ["currentPage" => 1, "pageSize" => 400];
+        // Defaults as before (page 1, 400), but a caller's own page now counts: this used to overwrite the
+        // payload, so dynamics:sync-technicians' paging re-fetched page 1 forever once DY365 had more than one
+        // page of technicians.
+        $payload = array_merge(["currentPage" => 1, "pageSize" => 400], $payload);
 
         $technicians =  $this->sendRequest3('post',  $this->getTechnicians, $payload);
 

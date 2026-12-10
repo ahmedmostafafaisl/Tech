@@ -33,6 +33,12 @@ class RouteServiceProvider extends ServiceProvider
                 ->prefix('api')
                 ->group(base_path('routes/api.php'));
 
+            // Support panel: /api/support/*, for users with the "support" (or super_admin) role.
+            Route::middleware(['api', 'auth:sanctum', 'role:support|super_admin'])
+                ->prefix('api/support')
+                ->name('support.')
+                ->group(base_path('routes/support.php'));
+
             Route::middleware('web')
                 ->group(base_path('routes/web.php'));
         });

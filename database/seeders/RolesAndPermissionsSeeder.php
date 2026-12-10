@@ -56,6 +56,9 @@ class RolesAndPermissionsSeeder extends Seeder
         $customerService = Role::firstOrCreate(['name' => 'customer_service']);
         // Assign all permissions to super_admin
         $superAdmin->syncPermissions(Permission::all());
+
+        // Support: same permissions as super_admin; its own routes are in routes/support.php.
+        Role::firstOrCreate(['name' => 'support'])->syncPermissions(Permission::all());
         // Assign partial permissions to other roles (example)
         $admin->syncPermissions(Permission::whereIn('name', [
             'view appointments',
