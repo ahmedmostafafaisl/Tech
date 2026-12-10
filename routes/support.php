@@ -99,6 +99,7 @@ Route::prefix('supervisors')->name('supervisors.')->group(function () {
     Route::get('/', [SupportSupervisorController::class, 'index'])->name('index');
     // Creating a user and giving it the supervisor role: super_admin only.
     Route::post('/', [SupportSupervisorController::class, 'store'])->middleware('role:super_admin')->name('store');
+    Route::post('/with-team', [SupportSupervisorController::class, 'storeWithTeam'])->middleware('role:super_admin')->name('store-with-team');
     Route::put('/{id}', [SupportSupervisorController::class, 'update'])->whereNumber('id')->name('update');
 
     // Team: identifiers may be a phone, personnel number or DY365 RecId

@@ -139,6 +139,95 @@ class SupportSupervisorController extends Controller
     }
 
     /**
+     * POST /support/supervisors/with-team — creates a supervisor and its team in one step (super_admin only).
+     * { username, phone, email?, technicians: [phone | personnel number | RecId, ...], move? }
+     *
+     * All or nothing: if any technician is not found, matches more than one technician, or is already in
+     * another team (and move is not true), nothing is created and the problems are returned (422).
+     */
+    public function storeWithTeam(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'username'      => 'required|string|max:255',
+            'phone'         => 'required|string|max:20',
+            'email'         => 'nullable|email|max:255|unique:users,email',
+            'technicians'   => 'required|array|min:1|max:200',
+            'technicians.*' => 'required|string|max:50',
+            'move'          => 'sometimes|boolean',
+        ]);
+
+        $phone = DefaultOtp::normalizePhone($validated['phone']);
+
+        if (User::whereIn('phone', SupervisorTeam::phoneVariants($validated['phone']))->exists()) {
+            return response()->json(['status' => false, 'message' => 'A user with this phone already exists. Give that user the supervisor role instead.'], 409);
+        }
+
+        $failed = null;
+
+        try {
+            $outcome = DB::transaction(function () use ($validated, $phone, $request, &$failed) {
+                $supervisor = User::create([
+                    'username' => $validated['username'],
+                    'phone'    => $phone,
+                    'email'    => $validated['email'] ?? null,
+                    'password' => bcrypt(Str::random(40)), // phone + OTP only
+                    'type'     => 'employee',
+                    'role'     => 'supervisor',
+                    'status'   => 'active',
+                ]);
+                $supervisor->assignRole('supervisor');
+
+                $team = $this->assignIdentifiers($supervisor, $validated['technicians'], $request->boolean('move'));
+
+                if ($team['not_found'] || $team['ambiguous'] || $team['in_other_team']) {
+                    $failed = $team;
+
+                    // Rolls back the supervisor and every assignment made above.
+                    throw new \RuntimeException('supervisor team incomplete');
+                }
+
+                return ['supervisor' => $supervisor, 'team' => $team];
+            });
+        } catch (\RuntimeException $e) {
+            if ($failed === null) {
+                throw $e;
+            }
+            $outcome = null;
+        }
+
+        if ($outcome === null) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Supervisor not created: fix the technicians below (not found, ambiguous, or already in another team — send move=true to move them).',
+                'errors'  => array_filter([
+                    'not_found'     => $failed['not_found'],
+                    'ambiguous'     => $failed['ambiguous'],
+                    'in_other_team' => $failed['in_other_team'],
+                ]),
+            ], 422);
+        }
+
+        $supervisor = $outcome['supervisor'];
+
+        $this->log('support_create_supervisor_with_team', 'Created a supervisor with a team', 'إنشاء مشرف مع فريقه', [
+            'supervisor_id' => $supervisor->id,
+            'phone'         => $phone,
+            'result'        => $outcome['team'],
+        ]);
+
+        return response()->json([
+            'status'  => true,
+            'message' => 'Supervisor created with team.',
+            'data'    => [
+                'supervisor' => $supervisor->only(['id', 'username', 'phone', 'email', 'status']),
+                'team'       => SupervisorTeam::technicians($supervisor)->get()
+                    ->map->only(['id', 'username', 'phone', 'personnel_number', 'tech_id', 'technician_rec_id', 'status', 'dy_status'])->values(),
+                'result'     => $outcome['team'],
+            ],
+        ], 201);
+    }
+
+    /**
      * POST /support/supervisors/{id}/technicians { identifiers: [...], move?: bool }
      * Each identifier may be a phone, personnel number or DY365 RecId. A technician already in ANOTHER
      * supervisor's team is only moved when "move": true; otherwise it is reported under "in_other_team".
@@ -157,46 +246,7 @@ class SupportSupervisorController extends Controller
             'move'          => 'sometimes|boolean',
         ]);
 
-        $result = ['assigned' => [], 'moved' => [], 'already_in_team' => [], 'in_other_team' => [], 'not_found' => [], 'ambiguous' => []];
-
-        DB::transaction(function () use ($validated, $supervisor, $request, &$result) {
-            foreach (array_unique($validated['identifiers']) as $identifier) {
-                $matches = SupervisorTeam::findTechnicians($identifier);
-
-                if ($matches->isEmpty()) {
-                    $result['not_found'][] = $identifier;
-                    continue;
-                }
-
-                if ($matches->count() > 1) {
-                    $result['ambiguous'][] = ['identifier' => $identifier, 'technicians' => $matches->map->only(['id', 'username', 'phone', 'personnel_number', 'tech_id'])->values()];
-                    continue;
-                }
-
-                $tech = $matches->first();
-                $summary = ['identifier' => $identifier] + $tech->only(['id', 'username', 'phone', 'personnel_number', 'tech_id']);
-                $current = SupervisorTechnician::where('technician_id', $tech->id)->lockForUpdate()->first();
-
-                if ($current && (int) $current->supervisor_id === (int) $supervisor->id) {
-                    $result['already_in_team'][] = $summary;
-                    continue;
-                }
-
-                if ($current && ! $request->boolean('move')) {
-                    $result['in_other_team'][] = $summary + ['current_supervisor_id' => $current->supervisor_id];
-                    continue;
-                }
-
-                if ($current) {
-                    $fromSupervisorId = $current->supervisor_id;
-                    $current->update(['supervisor_id' => $supervisor->id, 'assigned_by' => Auth::id()]);
-                    $result['moved'][] = $summary + ['from_supervisor_id' => $fromSupervisorId];
-                } else {
-                    SupervisorTechnician::create(['supervisor_id' => $supervisor->id, 'technician_id' => $tech->id, 'assigned_by' => Auth::id()]);
-                    $result['assigned'][] = $summary;
-                }
-            }
-        });
+        $result = DB::transaction(fn() => $this->assignIdentifiers($supervisor, $validated['identifiers'], $request->boolean('move')));
 
         $this->log('support_assign_team', 'Support assigned technicians to a supervisor', 'تعيين فنيين لمشرف من الدعم', ['supervisor_id' => $supervisor->id, 'result' => $result]);
 
@@ -309,4 +359,54 @@ class SupportSupervisorController extends Controller
             // logging must never block the action
         }
     }
+
+    /**
+     * Puts each identified technician (phone / personnel number / RecId) in $supervisor's team. Call inside a
+     * transaction. Returns what happened per identifier: assigned, moved, already_in_team, in_other_team
+     * (only when $move is false), not_found, ambiguous.
+     */
+    private function assignIdentifiers(User $supervisor, array $identifiers, bool $move): array
+    {
+        $result = ['assigned' => [], 'moved' => [], 'already_in_team' => [], 'in_other_team' => [], 'not_found' => [], 'ambiguous' => []];
+
+        foreach (array_unique($identifiers) as $identifier) {
+            $matches = SupervisorTeam::findTechnicians($identifier);
+
+            if ($matches->isEmpty()) {
+                $result['not_found'][] = $identifier;
+                continue;
+            }
+
+            if ($matches->count() > 1) {
+                $result['ambiguous'][] = ['identifier' => $identifier, 'technicians' => $matches->map->only(['id', 'username', 'phone', 'personnel_number', 'tech_id'])->values()];
+                continue;
+            }
+
+            $tech = $matches->first();
+            $summary = ['identifier' => $identifier] + $tech->only(['id', 'username', 'phone', 'personnel_number', 'tech_id']);
+            $current = SupervisorTechnician::where('technician_id', $tech->id)->lockForUpdate()->first();
+
+            if ($current && (int) $current->supervisor_id === (int) $supervisor->id) {
+                $result['already_in_team'][] = $summary;
+                continue;
+            }
+
+            if ($current && ! $move) {
+                $result['in_other_team'][] = $summary + ['current_supervisor_id' => $current->supervisor_id];
+                continue;
+            }
+
+            if ($current) {
+                $fromSupervisorId = $current->supervisor_id;
+                $current->update(['supervisor_id' => $supervisor->id, 'assigned_by' => Auth::id()]);
+                $result['moved'][] = $summary + ['from_supervisor_id' => $fromSupervisorId];
+            } else {
+                SupervisorTechnician::create(['supervisor_id' => $supervisor->id, 'technician_id' => $tech->id, 'assigned_by' => Auth::id()]);
+                $result['assigned'][] = $summary;
+            }
+        }
+
+        return $result;
+    }
+
 }

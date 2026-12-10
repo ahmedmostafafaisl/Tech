@@ -185,8 +185,8 @@ class SupervisorController extends Controller
             $techIds = SupervisorTeam::techIds($supervisor);
         }
 
-        $query = DirectAppointment::with(['technician:id,username,tech_id,phone', 'payments', 'lines'])
-            ->whereIn('tech_id', $techIds->all());
+        // Appointment columns only — no relations. Payments and lines: GET /direct-appointments/{id}.
+        $query = DirectAppointment::query()->whereIn('tech_id', $techIds->all());
 
         if ($request->filled('search')) {
             $term = trim($request->search);
@@ -214,7 +214,8 @@ class SupervisorController extends Controller
         return response()->json([
             'status' => true,
             'data' => [
-                'items' => $paginator->items(),
+                // setAppends([]): related_appointment queries the lines per row; it is in the single view.
+                'items' => collect($paginator->items())->each->setAppends([])->values(),
                 'pagination' => [
                     'current_page' => $paginator->currentPage(),
                     'total_pages'  => $paginator->lastPage(),
@@ -223,6 +224,29 @@ class SupervisorController extends Controller
                 ],
             ],
         ]);
+    }
+
+    /**
+     * GET /api/supervisor/direct-appointments/{appointment} — one appointment of the team with its payments and
+     * lines. {appointment} is the appointment id or its book_id (e.g. APP001765741).
+     */
+    public function showDirectAppointment(Request $request, string $appointment): JsonResponse
+    {
+        $techIds = SupervisorTeam::techIds($request->user());
+
+        $found = DirectAppointment::with(['payments', 'lines'])
+            ->whereIn('tech_id', $techIds->all())
+            ->where(fn($q) => ctype_digit($appointment)
+                ? $q->whereKey((int) $appointment)->orWhere('book_id', $appointment)
+                : $q->where('book_id', $appointment))
+            ->orderByDesc('id')
+            ->first();
+
+        if (! $found) {
+            return response()->json(['status' => false, 'message' => 'Direct appointment not found in your team.'], 404);
+        }
+
+        return response()->json(['status' => true, 'data' => $found]);
     }
 
     /**

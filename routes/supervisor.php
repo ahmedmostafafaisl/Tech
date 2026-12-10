@@ -34,6 +34,7 @@ Route::get('/schedule', [SupervisorController::class, 'schedule'])->name('schedu
 
 // The team's direct appointments (newest first, paginated, searchable)
 Route::get('/direct-appointments', [SupervisorController::class, 'directAppointments'])->name('direct-appointments');
+Route::get('/direct-appointments/{appointment}', [SupervisorController::class, 'showDirectAppointment'])->name('direct-appointments.show');
 
 // Direct appointment payments of the team: list / search by reference id, view, sync a pending payment.
 Route::get('/payments', [SupervisorPaymentController::class, 'index'])->name('payments.index');
